@@ -98,7 +98,7 @@ Returns what the caller can actually do: the account name, its root, its effecti
 }
 ```
 - `body` doesn't include the frontmatter. `tags` combines frontmatter tags with inline `#tags`.
-- Links are resolved within the account's scope. A target the account can't read comes back as `resolved: false, path: null`.
+- Links are resolved within the account's scope. A target the account can't read comes back as `resolved: false, path: null`, exactly like a target that doesn't exist (and a readable note of the same name is picked as if the hidden one weren't there).
 - `backlinks` is only included with `?include=backlinks`. It lists only the notes the account can read.
 
 #### `PUT /v1/notes/{path}`
@@ -287,7 +287,6 @@ Matching is done on each segment separately and ignores case. Before matching, p
 
 ### Known leaks (by design)
 - **Note bodies can mention hidden notes.** The text of a note can contain the names of notes the account can't see, and the server doesn't redact it.
-- **`GET /v1/graph?unresolved=true` tells a wikilink to a hidden note from a link to nothing.** A link to a note the account can't read is dropped, while a link to no note at all is an `unresolved` node, so an account that can read the linking note learns whether a note with that name exists somewhere in the vault (not where, nor anything in it). Markdown links are only reported as unresolved when their path is readable, so they reveal nothing.
 - **`on_conflict: fail` confirms that a name is taken.** For an `append` account this reveals that a file with that name exists, but only inside the account's own drop folder.
 
 ---
@@ -667,7 +666,7 @@ The note → link graph the account can read, in one response, for graph views (
 | `include_tag`, `exclude_tag` | Tags with or without `#`, in any case, nested tags included (`ml` matches `#ml/x`) (repeatable) |
 | `attachments` | `true`: non-note files that notes link to become nodes of kind `attachment` |
 | `unresolved` | `true`: links to nothing become nodes of kind `unresolved` |
-| `tags` | `true`: a node per tag (`id: "#tag"`, lowercase) and an edge of kind `tag` from each note that has it |
+| `tags` | `true`: a node per tag and an edge of kind `tag` from each note that has it. Tags match in any case; the id (`#Tag`) is written as in the first note, by path, in the graph that has it |
 
 A note is in the graph when it is readable, under `{path}`, matches any include (folder OR tag; no includes means all) and no exclude. Exclude always wins.
 
@@ -681,10 +680,11 @@ A note is in the graph when it is readable, under `{path}`, matches any include 
 }
 ```
 - **Edges** are directed (the source links to the target). Every link to the same target, wikilink or markdown link, counts towards one edge's `count`; frontmatter property links count too. Embeds are links, and the edge gets `"embed": true` when at least one of them is an embed. Self-links are dropped.
-- **Links resolve** as in `GET /v1/notes` (Obsidian's rules, among the notes the account can read). A link to a note that is hidden or out of scope (filtered out, or outside `{path}`) is dropped, never shown as unresolved. Only a wikilink that matches no file in the vault, or a markdown link to a readable path with no file there, is `unresolved`; its id is the link text (wikilinks) or the account-relative path (markdown links).
+- **Links resolve** as in `GET /v1/notes` (Obsidian's rules, among the files the account can read). A link to a readable note that is filtered out (by a filter or `{path}`) is dropped.
+- **Unresolved links.** A link that resolves to nothing the account can read is `unresolved`, whether its target is missing or exists where the account can't see it: the two are indistinguishable, as everywhere in Spall (same node, same id, same ETag). The node's `id` and `title` are the link text as written (`Target`, `../Private/Target.md`), merged across notes ignoring case. Only when that text equals the id of a note or attachment in the graph (e.g. a markdown link written from the vault root, which resolves relative to its note) is the id `unresolved:<text>`.
 - **Attachments** must be readable, under `{path}` and not under an `exclude_folder`; the include filters and tag filters apply only to notes.
 - **Nodes:** `title` is the file name without `.md`; `folder` is the parent folder (`""` for the root); `tags` as written, with `#`; `words` counts runs of non-space characters in the body (frontmatter excluded); `aliases` from the frontmatter `aliases` (or `alias`). `mtime` is the file's modification time. `ctime` is the frontmatter `created` when it parses as a date, else the file's birth time, else its mtime (filesystems without birth time).
-- Nodes are notes (by id), then attachments, unresolved links and tags; edges are links then tag edges, by source and target. The order is stable, so the same graph has the same **ETag**; `If-None-Match` gives 304. `generated_at` is not part of the ETag.
+- Nodes are notes (by id), then attachments, unresolved links and tags; edges are links then tag edges, by source and target. The order is stable, so the same graph has the same **ETag**; `If-None-Match` gives 304. `generated_at` is not part of the ETag, and it stays the same while the graph does (a change the account can't see doesn't move it).
 - **Speed.** Everything comes from the in-memory index; nothing is read from disk. Link targets are resolved once per change of the vault, and each account's last few graphs are kept until the vault changes. A vault of 5,000 notes and 50,000 links builds in about 200 ms (see `test/graph-bench.test.ts`).
 
 ## MCP and the client CLI

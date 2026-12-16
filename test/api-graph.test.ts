@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -15,7 +15,7 @@ const FILES: Record<string, string> = {
   'thoughts/foo.md':
     '---\ncreated: 2026-01-02T03:04:05Z\ntags: [idea]\naliases: [Foo alias]\n---\n' +
     'See [[bar]] and [[bar|again]] and [b](bar.md). [[Secret]] [[Nowhere]] [[foo]] ![[pic.png]] #ML/deep\n',
-  'thoughts/bar.md': '# Bar\n\nUp to [[1. Projects/baz]] and back to [[foo]].\n',
+  'thoughts/bar.md': '# Bar\n\nUp to [[1. Projects/baz]] and back to [[foo]]. #IDEA\n',
   'thoughts/pic.png': 'png',
   'thoughts-old/old.md': 'Old take on [[foo]]. #old\n',
   '1. Projects/baz.md': 'Project #ml linking [[foo]] and [missing](gone.md).\n',
@@ -87,17 +87,23 @@ describe('GET /v1/graph', () => {
   });
 
   it('shows an account only what it can read, and no edge to a hidden note', async () => {
-    const { body } = await graph('thinker', '/v1/graph?unresolved=true&attachments=true&tags=true');
+    const { body } = await graph('thinker', '/v1/graph?attachments=true&tags=true');
     expect(body.nodes.filter((n) => n.kind === 'note').map((n) => n.id)).toEqual(['thoughts/bar.md', 'thoughts/foo.md']);
-    // Secret (hidden) and baz (out of grant) are dropped, never reported as unresolved.
-    expect(body.nodes.filter((n) => n.kind === 'unresolved').map((n) => n.id)).toEqual(['Nowhere']);
     expect(JSON.stringify(body)).not.toMatch(/Secret|baz|Private|Projects|old\.md/);
     expect(edges(body).filter((e) => !e.includes('(tag)'))).toEqual([
       'thoughts/bar.md -> thoughts/foo.md x1',
-      'thoughts/foo.md -> Nowhere x1',
       'thoughts/foo.md -> thoughts/bar.md x3',
       'thoughts/foo.md -> thoughts/pic.png x1',
     ]);
+    // With unresolved=true, Secret (hidden) and baz (no grant) look exactly like Nowhere (missing):
+    // unresolved nodes named by the link text, and no path of theirs.
+    const withUnresolved = (await graph('thinker', '/v1/graph?unresolved=true')).body;
+    expect(withUnresolved.nodes.filter((n) => n.kind === 'unresolved')).toEqual([
+      { id: '1. Projects/baz', kind: 'unresolved', title: '1. Projects/baz' },
+      { id: 'Nowhere', kind: 'unresolved', title: 'Nowhere' },
+      { id: 'Secret', kind: 'unresolved', title: 'Secret' },
+    ]);
+    expect(JSON.stringify(withUnresolved)).not.toMatch(/Private|baz\.md|old\.md/);
     // A folder it can't see is a 404, the same as one that doesn't exist.
     const hidden = await graph('thinker', '/v1/graph/Private');
     const missing = await graph('thinker', '/v1/graph/Nope');
@@ -160,26 +166,50 @@ describe('GET /v1/graph', () => {
 
   it('tags=true adds tag nodes and tag edges', async () => {
     const { body } = await graph('admin', '/v1/graph?tags=true&include_folder=thoughts&include_folder=1.%20Projects');
+    // One node per tag in any case, written as in the first note (by path) that has it: bar's
+    // #IDEA comes before foo's #idea.
     expect(body.nodes.filter((n) => n.kind === 'tag')).toEqual([
-      { id: '#idea', kind: 'tag', title: '#idea' },
+      { id: '#IDEA', kind: 'tag', title: '#IDEA' },
       { id: '#ml', kind: 'tag', title: '#ml' },
-      { id: '#ml/deep', kind: 'tag', title: '#ml/deep' },
+      { id: '#ML/deep', kind: 'tag', title: '#ML/deep' },
     ]);
     expect(edges(body).filter((e) => e.includes('(tag)'))).toEqual([
       '1. Projects/baz.md -> #ml (tag) x1',
-      'thoughts/foo.md -> #idea (tag) x1',
-      'thoughts/foo.md -> #ml/deep (tag) x1',
+      'thoughts/bar.md -> #IDEA (tag) x1',
+      'thoughts/foo.md -> #IDEA (tag) x1',
+      'thoughts/foo.md -> #ML/deep (tag) x1',
     ]);
+    // Notes keep their tags as written.
+    expect(body.nodes.find((n) => n.id === 'thoughts/foo.md')?.tags).toEqual(['#idea', '#ML/deep']);
+    // A note that only the thinker's graph has decides the case there; hidden notes never do.
+    const thinker = (await graph('thinker', '/v1/graph?tags=true')).body;
+    expect(thinker.nodes.filter((n) => n.kind === 'tag').map((n) => n.id)).toEqual(['#IDEA', '#ML/deep']);
     expect(body.stats.tags).toBe(3);
   });
 
-  it('unresolved=true adds links to nothing, wikilinks and markdown links', async () => {
+  it('unresolved=true adds links to nothing, wikilinks and markdown links, by link text', async () => {
     const { body } = await graph('admin', '/v1/graph?unresolved=true');
     expect(body.nodes.filter((n) => n.kind === 'unresolved')).toEqual([
-      { id: '1. Projects/gone.md', kind: 'unresolved', title: '1. Projects/gone.md' },
       { id: 'Nowhere', kind: 'unresolved', title: 'Nowhere' },
+      { id: 'gone.md', kind: 'unresolved', title: 'gone.md' },
     ]);
     expect(body.stats.unresolved).toBe(2);
+  });
+
+  it('gives an unresolved link whose text is a note id an id of its own', async () => {
+    // Markdown links resolve relative to the note: this one points at thoughts/1. Projects/baz.md.
+    writeFileSync(path.join(env.vault, 'thoughts/abs.md'), '[p](1.%20Projects/baz.md)\n');
+    await env.app.index.refresh('thoughts/abs.md');
+    const { body } = await graph('admin', '/v1/graph?unresolved=true&include_folder=thoughts&include_folder=1.%20Projects');
+    expect(body.nodes.filter((n) => n.kind === 'unresolved').map((n) => [n.id, n.title])).toContainEqual([
+      'unresolved:1. Projects/baz.md',
+      '1. Projects/baz.md',
+    ]);
+    expect(edges(body)).toContain('thoughts/abs.md -> unresolved:1. Projects/baz.md x1');
+    expect(edges(body)).not.toContain('thoughts/abs.md -> 1. Projects/baz.md x1');
+    // Where baz can't be read, nothing collides and the id is the plain link text.
+    const thinker = (await graph('thinker', '/v1/graph?unresolved=true')).body;
+    expect(edges(thinker)).toContain('thoughts/abs.md -> 1. Projects/baz.md x1');
   });
 
   it('attachments=true adds linked files, with embed on the edge', async () => {
@@ -202,6 +232,13 @@ describe('GET /v1/graph', () => {
     // Each query and each account has its own graph.
     expect((await graph('admin', '/v1/graph?tags=true')).headers.etag).not.toBe(tag);
     expect((await graph('thinker', '/v1/graph', { 'if-none-match': tag })).status).toBe(200);
+    // A change the thinker can't see leaves its graph exactly as it was, generated_at included.
+    const before = await graph('thinker', '/v1/graph');
+    writeFileSync(path.join(env.vault, 'Private/Secret.md'), 'Changed [[foo]] #new\n');
+    await env.app.index.refresh('Private/Secret.md');
+    const after = await graph('thinker', '/v1/graph', { 'if-none-match': before.headers.etag as string });
+    expect(after.status).toBe(304);
+    expect((await graph('thinker', '/v1/graph')).body).toEqual(before.body);
     writeFileSync(path.join(env.vault, 'thoughts/new.md'), 'New [[foo]]\n');
     await env.app.index.refresh('thoughts/new.md');
     const changed = await graph('admin', '/v1/graph', { 'if-none-match': tag });
@@ -219,5 +256,68 @@ describe('GET /v1/graph', () => {
 
   it('needs a token', async () => {
     expect((await graph(null as unknown as string, '/v1/graph')).status).toBe(401);
+  });
+});
+
+/**
+ * Two vaults that differ only in whether `Private/Target.md` (and an attachment and a note linking
+ * back) exist. An account that can't read `Private` must get byte-identical answers from both.
+ */
+describe('a hidden note is indistinguishable from a missing one', () => {
+  const VISIBLE: Record<string, string> = {
+    'thoughts/foo.md':
+      '---\ncreated: 2026-01-01\n---\n[[Target]] [[Private/Target]] [t](../Private/Target.md) ![[Private/pic.png]] [[Target]] [[foo]]\n',
+    'thoughts/bar.md': '---\ncreated: 2026-01-01\n---\n[[foo]] #x\n',
+  };
+  const HIDDEN: Record<string, string> = {
+    'Private/Target.md': '---\ntags: [x]\n---\nBack to [[foo]] and [[bar]]. #X\n',
+    'Private/pic.png': 'png',
+    'Private/foo.md': 'A second foo, unreadable.\n',
+  };
+  const accounts = { thinker: { access: { thoughts: 'read' } }, hider: { access: { '.': 'read', Private: 'none' } } };
+
+  async function answers(withHidden: boolean) {
+    const dir = mkdtempSync(path.join(tmpdir(), 'spall-graph-hidden-'));
+    const files = { ...VISIBLE, ...(withHidden ? HIDDEN : {}) };
+    for (const [rel, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      writeFileSync(path.join(dir, rel), text);
+    }
+    const pinned = new Date('2026-06-01T00:00:00Z');
+    const e = await setup({
+      fixture: dir,
+      accounts,
+      prepare: (vault) => {
+        for (const rel of Object.keys(VISIBLE)) utimesSync(path.join(vault, rel), pinned, pinned);
+      },
+    });
+    try {
+      const out: Record<string, unknown> = {};
+      for (const account of Object.keys(accounts)) {
+        for (const q of ['', '?unresolved=true&attachments=true&tags=true']) {
+          const res = await e.req(account, { method: 'GET', url: `/v1/graph${q}` });
+          const { generated_at: _, ...body } = res.json();
+          out[`${account} graph${q}`] = { status: res.statusCode, etag: res.headers.etag, body };
+        }
+        const note = await e.req(account, { method: 'GET', url: '/v1/notes/thoughts/foo.md?include=backlinks', headers: { accept: 'application/json' } });
+        const bar = await e.req(account, { method: 'GET', url: '/v1/notes/thoughts/bar.md?include=backlinks', headers: { accept: 'application/json' } });
+        out[`${account} notes`] = [note.json().links, note.json().backlinks, bar.json().backlinks];
+      }
+      return out;
+    } finally {
+      await e.cleanup();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it('gives identical graphs, ETags, links and backlinks', async () => {
+    const hidden = await answers(true);
+    const missing = await answers(false);
+    expect(hidden).toEqual(missing);
+    // And the hidden targets are plain unresolved links.
+    const g = (hidden['thinker graph?unresolved=true&attachments=true&tags=true'] as { body: Body }).body;
+    expect(g.nodes.filter((n) => n.kind === 'unresolved').map((n) => n.id)).toEqual(['../Private/Target.md', 'Private/Target', 'Private/pic.png', 'Target']);
+    expect(g.nodes.filter((n) => n.kind === 'tag').map((n) => n.id)).toEqual(['#x']);
+    expect((hidden['thinker notes'] as unknown[])[0]).toContainEqual({ target: 'Target', path: null, resolved: false });
   });
 });

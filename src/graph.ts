@@ -1,6 +1,4 @@
-import path from 'node:path';
 import type { Frontmatter } from './markdown.js';
-import { split } from './paths.js';
 import { entryName, type Entry, type VaultIndex } from './vault-index.js';
 
 /** What a graph is built from. Folder paths are vault-relative; tags lowercase, without `#`. */
@@ -19,8 +17,6 @@ export interface GraphOptions {
 /** How the graph sees the account: what it can read, and its paths as the API shows them. */
 export interface GraphView {
   visible: (e: Entry) => boolean;
-  /** Read access to a vault path, whether or not anything is there. */
-  canRead: (segs: string[]) => boolean;
   toApi: (vaultPath: string) => string;
 }
 
@@ -54,6 +50,12 @@ export interface Graph {
   stats: { notes: number; edges: number; attachments: number; unresolved: number; tags: number };
 }
 
+/** Case-insensitive order, ties broken by the exact string, so it is total and stable. */
+const byLower = (a: string, b: string) => {
+  const x = a.toLowerCase();
+  const y = b.toLowerCase();
+  return x < y ? -1 : x > y ? 1 : a < b ? -1 : a > b ? 1 : 0;
+};
 const under = (p: string, folder: string) => folder === '' || p.startsWith(`${folder}/`);
 const parentOf = (p: string) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -79,10 +81,9 @@ function aliasesOf(fm: Frontmatter | null | undefined): string[] {
 /**
  * The note → link graph the account can read, built from the in-memory index only (no disk reads).
  *
- * Links resolve as for `GET /v1/notes` (among readable entries). A link whose target can't be read
- * or is out of scope is dropped, and is not reported as unresolved either. Only links to nothing
- * are unresolved: wikilinks that match no file in the vault, and markdown links to a readable path
- * where there is no file.
+ * Links resolve as for `GET /v1/notes` (among readable entries). A link to a readable note that is
+ * filtered out is dropped. A link that resolves to nothing the account can read is unresolved,
+ * named by its link text alone: a link to a hidden note and a link to nothing look the same.
  */
 export function buildGraph(index: VaultIndex, view: GraphView, o: GraphOptions): Graph {
   // Access checks and path mapping repeat for the same entries (every link to a note checks it
@@ -119,21 +120,28 @@ export function buildGraph(index: VaultIndex, view: GraphView, o: GraphOptions):
   const noteList = [...notes.values()].sort(byPath);
 
   const attachments = new Map<string, Entry>();
-  const unresolved = new Map<string, string>(); // lowercased key → id
-  const tagNodes = new Set<string>();
-  const linkEdges: GraphEdge[] = [];
+  const unresolved = new Map<string, { id: string; title: string }>(); // lowercased link text → node
+  const tagNodes = new Map<string, string>(); // lowercased tag → id
+  const perNote: GraphEdge[][] = [];
+  const unresolvedEdges: GraphEdge[] = [];
   const tagEdges: GraphEdge[] = [];
   const byTarget = (a: GraphEdge, b: GraphEdge) => (a.target < b.target ? -1 : a.target > b.target ? 1 : 0);
 
   for (const e of noteList) {
     const source = toApi(e.path);
     const out = new Map<string, GraphEdge>();
-    const addEdge = (target: string, count: number, embed: boolean) => {
-      const had = out.get(target);
+    const addEdge = (target: string, count: number, embed: boolean, isUnresolved = false) => {
+      // An unresolved link's text can equal a note's id: keep the two edges apart.
+      const key = isUnresolved ? `\u0000${target}` : target;
+      const had = out.get(key);
       if (had) {
         had.count += count;
         if (embed) had.embed = true;
-      } else out.set(target, { source, target, kind: 'link', count, ...(embed ? { embed: true as const } : {}) });
+        return;
+      }
+      const edge: GraphEdge = { source, target, kind: 'link', count, ...(embed ? { embed: true as const } : {}) };
+      out.set(key, edge);
+      if (isUnresolved) unresolvedEdges.push(edge);
     };
     const links = e.meta?.links ?? [];
     const anywhere = index.linkTargets(e);
@@ -151,32 +159,42 @@ export function buildGraph(index: VaultIndex, view: GraphView, o: GraphOptions):
         }
         return;
       }
-      // Nothing readable: report it only when there is nothing there at all.
-      if (!o.unresolved || first !== null) return;
-      let id: string;
-      if (l.kind === 'md') {
-        const dir = parentOf(e.path);
-        const joined = path.posix.normalize(dir === '' ? l.target : `${dir}/${l.target}`).normalize('NFC');
-        if (joined.startsWith('..') || joined.startsWith('/') || !view.canRead(split(joined))) return;
-        if (!under(joined, o.scope) || folderExcluded(joined)) return;
-        id = toApi(joined);
-      } else {
-        id = l.target;
-      }
+      // Nothing the account can read. Whether something it can't read is there must not show, so
+      // a link to a hidden note and a link to nothing are the same node, named by the link text.
+      if (!o.unresolved) return;
+      const id = l.target;
       const key = id.normalize('NFC').toLowerCase();
-      const known = unresolved.get(key);
-      if (known === undefined) unresolved.set(key, id);
-      addEdge(known ?? id, count, embed);
+      let node = unresolved.get(key);
+      if (node === undefined) unresolved.set(key, (node = { id, title: id }));
+      addEdge(node.id, count, embed, true);
     });
-    linkEdges.push(...[...out.values()].sort(byTarget));
+    perNote.push([...out.values()]);
     if (o.tags) {
-      const ids = [...new Set((e.meta?.tags ?? []).map((tag) => `#${tag.toLowerCase()}`))].sort();
-      for (const id of ids) {
-        tagNodes.add(id);
-        tagEdges.push({ source, target: id, kind: 'tag', count: 1 });
+      // One node per tag in any case, named as the first note (by path) in the graph writes it.
+      const ids = new Set<string>();
+      for (const tag of e.meta?.tags ?? []) {
+        const key = tag.normalize('NFC').toLowerCase();
+        let id = tagNodes.get(key);
+        if (id === undefined) tagNodes.set(key, (id = `#${tag}`));
+        ids.add(id);
       }
+      for (const id of [...ids].sort(byLower)) tagEdges.push({ source, target: id, kind: 'tag', count: 1 });
     }
   }
+
+  // An unresolved id that is also a note's or attachment's id (a markdown link written from the
+  // vault root, say) becomes `unresolved:<text>`. Only nodes in the graph decide this.
+  const taken = new Set([...notes.keys(), ...attachments.keys()].map(toApi));
+  const renamed = new Map<string, string>();
+  for (const node of unresolved.values()) {
+    if (!taken.has(node.id)) continue;
+    let alt = `unresolved:${node.id}`;
+    while (taken.has(alt)) alt = `unresolved:${alt}`;
+    renamed.set(node.id, alt);
+    node.id = alt;
+  }
+  for (const edge of unresolvedEdges) edge.target = renamed.get(edge.target) ?? edge.target;
+  const linkEdges = perNote.flatMap((edges) => edges.sort(byTarget));
 
   const byId = (a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   const noteNodes: GraphNode[] = noteList.map((e) => ({
@@ -200,8 +218,10 @@ export function buildGraph(index: VaultIndex, view: GraphView, o: GraphOptions):
       ctime: iso(e.created),
     }))
     .sort(byId);
-  const unresolvedNodes: GraphNode[] = [...unresolved.values()].map((id) => ({ id, kind: 'unresolved' as const, title: id })).sort(byId);
-  const tagNodeList: GraphNode[] = [...tagNodes].map((id) => ({ id, kind: 'tag' as const, title: id })).sort(byId);
+  const unresolvedNodes: GraphNode[] = [...unresolved.values()]
+    .map(({ id, title }) => ({ id, kind: 'unresolved' as const, title }))
+    .sort(byId);
+  const tagNodeList: GraphNode[] = [...tagNodes.values()].map((id) => ({ id, kind: 'tag' as const, title: id })).sort((a, b) => byLower(a.id, b.id));
 
   const edgeList = [...linkEdges, ...tagEdges];
   return {

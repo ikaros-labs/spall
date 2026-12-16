@@ -24,8 +24,8 @@ const GraphQuery = z.object({
   include_tag: many.describe('Only notes with this tag or a tag nested under it, with or without # and in any case (repeatable)'),
   exclude_tag: many.describe('Leave out notes with this tag or a nested one (repeatable; wins over includes)'),
   attachments: flag.describe('Non-note files that notes link to, as nodes of kind attachment'),
-  unresolved: flag.describe('Links to notes that do not exist, as nodes of kind unresolved'),
-  tags: flag.describe('Tag nodes (#tag) with tag edges from each note'),
+  unresolved: flag.describe('Links to nothing the account can read (missing or hidden alike), as nodes of kind unresolved named by the link text'),
+  tags: flag.describe('Tag nodes (#tag, matched in any case, written as in the first note that has it) with tag edges from each note'),
 });
 
 const folders = (ctx: Ctx, list: string[]) => list.map((f) => join(ctx.toVault(parsePlainPath(f))));
@@ -53,7 +53,10 @@ function cached(ctx: Ctx, key: string, build: () => Graph) {
   const hit = mine.get(key);
   if (hit && hit.version === version) return hit;
   const json = JSON.stringify(build());
-  const entry = { version, json, rev: `sha256:${createHash('sha256').update(json).digest('hex').slice(0, 16)}`, at: Date.now() };
+  const rev = `sha256:${createHash('sha256').update(json).digest('hex').slice(0, 16)}`;
+  // A change elsewhere in the vault (a hidden note, say) rebuilds the graph but must not show:
+  // the same graph keeps the time it was first built.
+  const entry = { version, json, rev, at: hit && hit.rev === rev ? hit.at : Date.now() };
   mine.delete(key);
   mine.set(key, entry);
   if (mine.size > CACHE_PER_ACCOUNT) mine.delete(mine.keys().next().value!);
@@ -65,7 +68,7 @@ export function graphRoutes(app: FastifyInstance, s: Services) {
     summary: 'The note → link graph the account can read, from the in-memory index',
     description:
       'Nodes are notes (plus attachments, unresolved links and tags when asked for) and edges are directed links, duplicates collapsed into `count`. ' +
-      'Links to notes the account can\'t read or that are out of scope are dropped, not reported as unresolved. ' +
+      'Links to readable notes that are filtered out are dropped. A link to nothing the account can read is unresolved (named by its link text), whether its target is missing or hidden. ' +
       '`ctime` is the frontmatter `created` when it is a date, else the file\'s birth time (mtime where the filesystem has none). Sends an ETag; If-None-Match gives 304.',
     tag: 'Graph',
     query: GraphQuery,
@@ -87,7 +90,7 @@ export function graphRoutes(app: FastifyInstance, s: Services) {
       tags: q.tags === 'true',
     };
     const { rev, json, at } = cached(ctx, JSON.stringify(opts), () =>
-      buildGraph(s.index, { visible: ctx.visible, canRead: (p) => ctx.can(p, 'read'), toApi: (p) => ctx.toApi(p) }, opts),
+      buildGraph(s.index, { visible: ctx.visible, toApi: (p) => ctx.toApi(p) }, opts),
     );
     reply.header('etag', etag(rev));
     const inm = parseEtagList(header(req, 'if-none-match'));
