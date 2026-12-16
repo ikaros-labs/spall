@@ -344,6 +344,7 @@ All endpoints are under `/v1` (plus `/mcp`, see [Agents](#agents-mcp--cli)) and 
 | `GET /v1/bases/{path}`, `POST /v1/bases/{path}/query`, `POST /v1/query` | Obsidian Bases: read a `.base`, evaluate a view, or run an ad-hoc query |
 | `GET /v1/search`, `GET /v1/related` | BM25 search (`"phrases"`, `-exclusions`, `prefix*`) and more-like-this |
 | `GET /v1/stats`, `GET /v1/stats/metrics` | Created/modified series and counters, as JSON or Prometheus text |
+| `GET /v1/graph/{path}` | The note → link graph of readable notes: folder and tag filters, optional attachments, unresolved links and tags; ETag/304 |
 | `POST /mcp` | MCP (Streamable HTTP, stateless; not in the OpenAPI document) |
 | `GET /healthz`, `GET /openapi.json` | No auth; `/healthz` returns the version |
 

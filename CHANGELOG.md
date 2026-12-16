@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0 — 2026-12-16
+
+- **New: `GET /v1/graph/{path}`, the note → link graph the account can read**, in one response, for graph views such as Graph Lab. Notes are nodes (title, folder, tags, mtime, ctime, word count, aliases) and links are directed edges, duplicates collapsed into `count`, embeds marked `embed: true`, self-links dropped. `include_folder`, `exclude_folder`, `include_tag` and `exclude_tag` (repeatable) filter the notes; `attachments=true`, `unresolved=true` and `tags=true` add linked files, unresolved links and tag nodes (tags match in any case and keep the case of their first note). A link to a readable note that is filtered out is dropped; a link to a note the account can't read is an unresolved link named by its text, exactly like a link to a note that doesn't exist. Built from the in-memory index only, with an ETag and 304 for `If-None-Match`. See *GET /v1/graph* in api-design.md.
+- **`ctime` of a graph node is the frontmatter `created`** when it is a date, else the file's birth time (mtime where there is none).
+- Faster resolution of wikilinks with a path (`[[folder/Note]]`) in notes, backlinks and Bases: candidates come from the name index instead of a scan of every file.
+
 ## 1.3.0 — 2026-11-20
 
 **Upgrading**

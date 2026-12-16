@@ -4,7 +4,7 @@ import { bucketStart, buckets, countByProperty, dateIn, defaultFrom, prometheusT
 
 const at = (iso: string) => Date.parse(iso);
 const note = (frontmatter: Record<string, unknown> | null): Entry =>
-  ({ path: 'x.md', segs: ['x.md'], kind: 'note', size: 0, created: 0, modified: 0, meta: { frontmatter, tags: [], links: [] } }) as Entry;
+  ({ path: 'x.md', segs: ['x.md'], kind: 'note', size: 0, created: 0, modified: 0, meta: { frontmatter, tags: [], links: [], words: 0 } }) as Entry;
 
 describe('dates and buckets', () => {
   it('formats dates in a time zone', () => {

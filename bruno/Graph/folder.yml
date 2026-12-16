@@ -1,0 +1,8 @@
+info:
+  name: Graph
+  type: folder
+  seq: 9
+request:
+  auth: inherit
+docs: |-
+  The note → link graph the account can read, for graph views (Graph Lab).

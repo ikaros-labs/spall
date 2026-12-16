@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Spall",
-    "version": "1.3.0",
+    "version": "1.4.0",
     "description": "Scoped REST API for an Obsidian vault: every account sees only the folders it is granted.",
     "license": {
       "name": "MIT",
@@ -2131,6 +2131,341 @@
             "in": "query",
             "name": "folder",
             "required": false
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Success"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/graph": {
+      "get": {
+        "summary": "The note → link graph the account can read, from the in-memory index",
+        "tags": [
+          "Graph"
+        ],
+        "description": "Nodes are notes (plus attachments, unresolved links and tags when asked for) and edges are directed links, duplicates collapsed into `count`. Links to readable notes that are filtered out are dropped. A link to nothing the account can read is unresolved (named by its link text), whether its target is missing or hidden. `ctime` is the frontmatter `created` when it is a date, else the file's birth time (mtime where the filesystem has none). Sends an ETag; If-None-Match gives 304.",
+        "parameters": [
+          {
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "maxItems": 100,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 1024
+                  }
+                }
+              ]
+            },
+            "in": "query",
+            "name": "include_folder",
+            "required": false,
+            "description": "Only notes under this folder, relative to the account root (repeatable; ORed with include_tag)"
+          },
+          {
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "maxItems": 100,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 1024
+                  }
+                }
+              ]
+            },
+            "in": "query",
+            "name": "exclude_folder",
+            "required": false,
+            "description": "Leave out notes and attachments under this folder (repeatable; wins over includes)"
+          },
+          {
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "maxItems": 100,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 1024
+                  }
+                }
+              ]
+            },
+            "in": "query",
+            "name": "include_tag",
+            "required": false,
+            "description": "Only notes with this tag or a tag nested under it, with or without # and in any case (repeatable)"
+          },
+          {
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "maxItems": 100,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 1024
+                  }
+                }
+              ]
+            },
+            "in": "query",
+            "name": "exclude_tag",
+            "required": false,
+            "description": "Leave out notes with this tag or a nested one (repeatable; wins over includes)"
+          },
+          {
+            "schema": {
+              "default": "false",
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "in": "query",
+            "name": "attachments",
+            "required": false,
+            "description": "Non-note files that notes link to, as nodes of kind attachment"
+          },
+          {
+            "schema": {
+              "default": "false",
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "in": "query",
+            "name": "unresolved",
+            "required": false,
+            "description": "Links to nothing the account can read (missing or hidden alike), as nodes of kind unresolved named by the link text"
+          },
+          {
+            "schema": {
+              "default": "false",
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "in": "query",
+            "name": "tags",
+            "required": false,
+            "description": "Tag nodes (#tag, matched in any case, written as in the first note that has it) with tag edges from each note"
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Success"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/graph/{path}": {
+      "get": {
+        "summary": "The note → link graph the account can read, from the in-memory index",
+        "tags": [
+          "Graph"
+        ],
+        "description": "Nodes are notes (plus attachments, unresolved links and tags when asked for) and edges are directed links, duplicates collapsed into `count`. Links to readable notes that are filtered out are dropped. A link to nothing the account can read is unresolved (named by its link text), whether its target is missing or hidden. `ctime` is the frontmatter `created` when it is a date, else the file's birth time (mtime where the filesystem has none). Sends an ETag; If-None-Match gives 304.",
+        "parameters": [
+          {
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "maxItems": 100,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 1024
+                  }
+                }
+              ]
+            },
+            "in": "query",
+            "name": "include_folder",
+            "required": false,
+            "description": "Only notes under this folder, relative to the account root (repeatable; ORed with include_tag)"
+          },
+          {
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "maxItems": 100,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 1024
+                  }
+                }
+              ]
+            },
+            "in": "query",
+            "name": "exclude_folder",
+            "required": false,
+            "description": "Leave out notes and attachments under this folder (repeatable; wins over includes)"
+          },
+          {
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "maxItems": 100,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 1024
+                  }
+                }
+              ]
+            },
+            "in": "query",
+            "name": "include_tag",
+            "required": false,
+            "description": "Only notes with this tag or a tag nested under it, with or without # and in any case (repeatable)"
+          },
+          {
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "maxItems": 100,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 1024
+                  }
+                }
+              ]
+            },
+            "in": "query",
+            "name": "exclude_tag",
+            "required": false,
+            "description": "Leave out notes with this tag or a nested one (repeatable; wins over includes)"
+          },
+          {
+            "schema": {
+              "default": "false",
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "in": "query",
+            "name": "attachments",
+            "required": false,
+            "description": "Non-note files that notes link to, as nodes of kind attachment"
+          },
+          {
+            "schema": {
+              "default": "false",
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "in": "query",
+            "name": "unresolved",
+            "required": false,
+            "description": "Links to nothing the account can read (missing or hidden alike), as nodes of kind unresolved named by the link text"
+          },
+          {
+            "schema": {
+              "default": "false",
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "in": "query",
+            "name": "tags",
+            "required": false,
+            "description": "Tag nodes (#tag, matched in any case, written as in the first note that has it) with tag edges from each note"
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "description": "Path relative to the account root, percent-encoded per segment"
           }
         ],
         "responses": {

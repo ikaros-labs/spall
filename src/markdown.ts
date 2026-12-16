@@ -212,6 +212,10 @@ export interface RawLink {
   /** Link text as written, without alias and heading/block part. */
   target: string;
   kind: 'wiki' | 'md';
+  /** How often the note links to this target this way (1 for a frontmatter property link). */
+  count?: number;
+  /** At least one of those links is an embed (`![[…]]`, `![…](…)`). */
+  embed?: boolean;
 }
 
 const WIKI_RE = /!?\[\[([^[\]]+?)\]\]/g;
@@ -227,8 +231,8 @@ const WIKI_RE = /!?\[\[([^[\]]+?)\]\]/g;
  * `"` starting there end; trying a `](` is then a fixed number of lookups, and the cursor of the one
  * forward loop only ever moves right.
  */
-function mdLinkTargets(text: string): string[] {
-  const out: string[] = [];
+function mdLinkTargets(text: string): { href: string; embed: boolean }[] {
+  const out: { href: string; embed: boolean }[] = [];
   if (!text.includes('](')) return out;
   const n = text.length;
   const spacesEnd = new Uint32Array(n + 1);
@@ -264,13 +268,16 @@ function mdLinkTargets(text: string): string[] {
   };
 
   let labelOpen = false;
+  let labelAt = 0;
   for (let i = 0; i < n; i++) {
-    if (text[i] === '[') labelOpen = true;
-    else if (text[i] === ']') {
+    if (text[i] === '[') {
+      labelOpen = true;
+      labelAt = i;
+    } else if (text[i] === ']') {
       const link = labelOpen && text[i + 1] === '(' ? tail(i + 1) : null;
       labelOpen = false;
       if (link) {
-        out.push(link.href);
+        out.push({ href: link.href, embed: labelAt > 0 && text[labelAt - 1] === '!' });
         i = link.end - 1;
       }
     }
@@ -304,21 +311,29 @@ function frontmatterLinks(frontmatter: Frontmatter | null): string[] {
   return out;
 }
 
+/** Each distinct target once (per kind), in order of first appearance, with how often it occurs. */
 export function extractLinks(lines: Line[], frontmatterTargets: string[] = []): RawLink[] {
   const out: RawLink[] = [];
-  const seen = new Set<string>();
-  const add = (target: string, kind: RawLink['kind']) => {
+  const seen = new Map<string, RawLink>();
+  const add = (target: string, kind: RawLink['kind'], embed = false) => {
     const t = target.trim();
-    if (t === '' || seen.has(`${kind}:${t}`)) return;
-    seen.add(`${kind}:${t}`);
-    out.push({ target: t, kind });
+    if (t === '') return;
+    const had = seen.get(`${kind}:${t}`);
+    if (had) {
+      had.count!++;
+      if (embed) had.embed = true;
+      return;
+    }
+    const link: RawLink = { target: t, kind, count: 1, embed };
+    seen.set(`${kind}:${t}`, link);
+    out.push(link);
   };
   for (const t of frontmatterTargets) add(t, 'wiki');
   for (const line of lines) {
     if (line.code) continue;
     const text = stripInlineCode(line.text);
-    for (const m of text.matchAll(WIKI_RE)) add(m[1]!.split('|')[0]!.split(/[#^]/)[0]!, 'wiki');
-    for (const href of mdLinkTargets(text)) {
+    for (const m of text.matchAll(WIKI_RE)) add(m[1]!.split('|')[0]!.split(/[#^]/)[0]!, 'wiki', m[0].startsWith('!'));
+    for (const { href, embed } of mdLinkTargets(text)) {
       if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith('#')) continue;
       let decoded = href.split('#')[0]!;
       try {
@@ -326,7 +341,7 @@ export function extractLinks(lines: Line[], frontmatterTargets: string[] = []): 
       } catch {
         // keep as written
       }
-      add(decoded, 'md');
+      add(decoded, 'md', embed);
     }
   }
   return out;
@@ -336,13 +351,28 @@ export interface NoteMeta {
   frontmatter: Frontmatter | null;
   tags: string[];
   links: RawLink[];
+  /** Words in the body (runs of non-space characters), frontmatter excluded. */
+  words: number;
+}
+
+/** Runs of non-whitespace characters. */
+export function countWords(s: string): number {
+  let n = 0;
+  let inWord = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    const space = c === 32 || (c >= 9 && c <= 13) || c === 160 || c === 0x3000 || (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0xfeff || c === 0x1680 || c === 0x85;
+    if (!space && !inWord) n++;
+    inWord = !space;
+  }
+  return n;
 }
 
 export function analyzeNote(text: string): NoteMeta {
   const { frontmatterRaw, body } = splitFrontmatter(text);
   const frontmatter = parseFrontmatter(frontmatterRaw);
   const lines = scanLines(body);
-  return { frontmatter, tags: extractTags(frontmatter, lines), links: extractLinks(lines, frontmatterLinks(frontmatter)) };
+  return { frontmatter, tags: extractTags(frontmatter, lines), links: extractLinks(lines, frontmatterLinks(frontmatter)), words: countWords(body) };
 }
 
 export interface OutlineHeading {

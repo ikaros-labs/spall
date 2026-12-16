@@ -8,6 +8,7 @@ import { baseRoutes } from './bases.js';
 import { Ctx, sendError, type Services } from './context.js';
 import { fileRoutes } from './files.js';
 import { folderRoutes } from './folders.js';
+import { graphRoutes } from './graph.js';
 import { mcpRoutes } from './mcp.js';
 import { visibleTools } from '../mcp/tools.js';
 import { noteRoutes } from './notes.js';
@@ -154,6 +155,7 @@ function routes(app: FastifyInstance, s: Services) {
   baseRoutes(app, s);
   searchRoutes(app, s);
   statsRoutes(app, s);
+  graphRoutes(app, s);
   mcpRoutes(app, s);
   app.register(async (scope) => fileRoutes(scope, s));
 }
