@@ -1,0 +1,39 @@
+info:
+  name: Graph
+  type: http
+  seq: 1
+http:
+  method: GET
+  url: '{{baseUrl}}/v1/graph?tags=true&unresolved=false&attachments=false'
+  params:
+  - name: tags
+    value: 'true'
+    type: query
+  - name: unresolved
+    value: 'false'
+    type: query
+  - name: attachments
+    value: 'false'
+    type: query
+  auth: inherit
+runtime:
+  scripts:
+  - type: tests
+    code: |-
+      test("status is 200", function () {
+        expect(res.getStatus()).to.equal(200);
+      });
+      test("has nodes, edges and stats", function () {
+        expect(res.getBody().nodes).to.be.an("array");
+        expect(res.getBody().edges).to.be.an("array");
+        expect(res.getBody().stats.notes).to.equal(res.getBody().nodes.filter((n) => n.kind === "note").length);
+      });
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+docs: |-
+  Every readable note as a node and every link between two of them as a directed edge (duplicates collapsed into `count`).
+
+  Path: `/v1/graph/{folder}` limits it to one folder. Repeatable filters: `include_folder`, `exclude_folder`, `include_tag`, `exclude_tag` (exclude wins; includes are ORed). Flags: `attachments`, `unresolved`, `tags`. Sends an ETag; If-None-Match gives 304.

@@ -242,8 +242,11 @@ export class VaultIndex {
     const target = link.target.normalize('NFC').toLowerCase();
     let candidates: Entry[];
     if (target.includes('/')) {
-      candidates = [...this.entries.values()].filter((e) => {
-        if (e.kind === 'folder') return false;
+      // A match ends in the target's last segment, which is then the entry's name (with or without
+      // `.md`), so the name index narrows the candidates instead of a scan of every entry.
+      const last = target.slice(target.lastIndexOf('/') + 1);
+      candidates = [...(this.byName.get(last) ?? [])].map((p) => this.entries.get(p)!).filter((e) => {
+        if (!e || e.kind === 'folder') return false;
         const p = e.path.toLowerCase();
         const noExt = e.kind === 'note' ? p.slice(0, -3) : p;
         return [p, noExt].some((x) => x === target || x.endsWith(`/${target}`));
@@ -260,6 +263,23 @@ export class VaultIndex {
         a.segs.length - b.segs.length ||
         (a.path < b.path ? -1 : 1),
     )[0]!;
+  }
+
+  private resolved = { version: -1, links: new WeakMap<Entry, (Entry | null)[]>() };
+
+  /**
+   * Where each of a note's links resolves among all entries, cached until the index changes. The
+   * winner among all is also the winner among any subset that contains it, so a caller filtering by
+   * access only has to resolve again (with `resolveLink`) when this target is one it can't see.
+   */
+  linkTargets(e: Entry): (Entry | null)[] {
+    if (this.resolved.version !== this.version) this.resolved = { version: this.version, links: new WeakMap() };
+    let out = this.resolved.links.get(e);
+    if (!out) {
+      out = (e.meta?.links ?? []).map((l) => this.resolveLink(l, e.path, () => true));
+      this.resolved.links.set(e, out);
+    }
+    return out;
   }
 
   /** Starts watching the vault for changes made outside the API (sync, the app, editors). */

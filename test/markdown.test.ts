@@ -25,11 +25,21 @@ describe('markdown', () => {
     expect(analyzeNote(plan).links.map((l) => l.target)).toEqual(['Article One', 'Ideas', 'Secret']);
     const links = analyzeNote('[[A|alias]] [[B#h]] ![[img.png]] [x](sub/C%20D.md#h) [web](https://x.y) [[A]]').links;
     expect(links).toEqual([
-      { target: 'A', kind: 'wiki' },
-      { target: 'B', kind: 'wiki' },
-      { target: 'img.png', kind: 'wiki' },
-      { target: 'sub/C D.md', kind: 'md' },
+      { target: 'A', kind: 'wiki', count: 2, embed: false },
+      { target: 'B', kind: 'wiki', count: 1, embed: false },
+      { target: 'img.png', kind: 'wiki', count: 1, embed: true },
+      { target: 'sub/C D.md', kind: 'md', count: 1, embed: false },
     ]);
+    expect(analyzeNote('![c](cover.png) [x](cover.png) [y](a.md) ![z](b.md)').links).toEqual([
+      { target: 'cover.png', kind: 'md', count: 2, embed: true },
+      { target: 'a.md', kind: 'md', count: 1, embed: false },
+      { target: 'b.md', kind: 'md', count: 1, embed: true },
+    ]);
+  });
+
+  it('counts body words, not frontmatter', () => {
+    expect(analyzeNote('---\ntitle: a b c\n---\n# Head\n\none two  three\n').words).toBe(5);
+    expect(analyzeNote('').words).toBe(0);
   });
 
   it('builds an outline, ignoring headings in code blocks', () => {
