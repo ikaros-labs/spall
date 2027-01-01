@@ -288,17 +288,18 @@ describe('lifecycle and fallback', () => {
     await ready();
   });
 
-  it('keeps queries, paths, provider bodies and keys out of logs and errors', async () => {
-    env = await setup({ ...options, prepare });
-    await ready();
-    await env.app.close();
+  it('keeps inputs out of embedding logs and provider bodies and keys out of all logs and errors', async () => {
     let logs = '';
-    env.app = await createApp(env.configs, { logger: { stream: { write(s: string) { logs += s; } } } });
+    env = await setup({ ...options, prepare, logger: { stream: { write(s: string) { logs += s; } } } });
     await ready();
     answer = async () => new Response('provider-secret visible lantern', { status: 500 });
     const response = await req('secretquestion', { folder: 'Garden' });
     expect(response.json()).toMatchObject({ partial: true, mode: 'keyword' });
-    expect(logs).not.toMatch(/secretquestion|Garden|provider-secret|lantern|tok-reader/);
+    expect(logs).toContain('q=secretquestion');
+    expect(logs).not.toMatch(/provider-secret|lantern|tok-reader/);
+    const background = logs.trim().split('\n').filter((line) => !JSON.parse(line).reqId);
+    expect(background.join()).toContain('Embedding readable notes');
+    expect(background.join()).not.toMatch(/secretquestion|Garden|missing concept/);
     expect(response.body).not.toMatch(/provider-secret|lantern|tok-reader/);
     const before = calls.length;
     vi.stubEnv('FAKE_VECTOR_KEY', undefined);

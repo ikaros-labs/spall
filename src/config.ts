@@ -84,6 +84,7 @@ export const ConfigSchema = z.strictObject({
       host: z.string().default('127.0.0.1'),
       port: z.number().int().min(0).max(65535).default(8787),
       max_body: z.union([z.string().regex(SIZE_RE, 'expected e.g. "10mb"'), z.number().int().positive()]).default('10mb'),
+      log_queries: z.boolean().default(true),
     })
     .prefault({}),
   vault: z.strictObject({
@@ -157,7 +158,7 @@ export interface Config {
   configPath: string;
   /** The schema-checked YAML this config was compiled from. */
   raw: RawConfig;
-  server: { host: string; port: number; maxBody: number };
+  server: { host: string; port: number; maxBody: number; logQueries: boolean };
   vaultPath: string;
   /** Vault-relative trash folder, or null when DELETE without `permanent` is disabled. */
   trash: string[] | null;
@@ -322,7 +323,7 @@ export function compileConfig(raw: RawConfig, configPath: string, runningVault?:
     configPath: configAbs,
     embeddings,
     raw,
-    server: { host: raw.server.host, port: raw.server.port, maxBody: parseSize(raw.server.max_body) },
+    server: { host: raw.server.host, port: raw.server.port, maxBody: parseSize(raw.server.max_body), logQueries: raw.server.log_queries },
     vaultPath,
     trash,
     followSymlinks: raw.vault.follow_symlinks,
@@ -371,7 +372,8 @@ export function loadConfig(configPath: string): Config {
 
 /** Settings that only take effect after a restart: the listener, and what the vault and index were built with. */
 function restartOnly(raw: RawConfig) {
-  return { server: raw.server, path: raw.vault.path, trash: raw.vault.trash, follow_symlinks: raw.vault.follow_symlinks };
+  const { host, port, max_body } = raw.server;
+  return { server: { host, port, max_body }, path: raw.vault.path, trash: raw.vault.trash, follow_symlinks: raw.vault.follow_symlinks };
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -407,15 +409,21 @@ export class ConfigManager {
     try {
       const data = parseYaml(readConfigText(this.sourcePath));
       const running = restartOnly(this.config.raw);
+      let log_queries = this.config.server.logQueries;
       // What the file asks for, on its own: changed (or invalid) restart-only settings wait for a restart.
       try {
-        if (JSON.stringify(restartOnly(checkSchema(data))) !== JSON.stringify(running)) pending = 'server or vault settings changed';
+        const requested = checkSchema(data);
+        log_queries = requested.server.log_queries;
+        if (JSON.stringify(restartOnly(requested)) !== JSON.stringify(running)) pending = 'server or vault settings changed';
       } catch {
+        // A bad port must not block redaction. A typo must not turn it off.
+        if (isObject(data) && isObject(data.server) && typeof data.server.log_queries === 'boolean') log_queries = data.server.log_queries;
         pending = 'the file has invalid settings';
       }
       // Applied: the file with the running restart-only settings put back, before the schema check, so
       // an invalid pending value (a bad port) can't hold back a valid change (a revoked token).
-      const { server, path: vaultPath, trash, follow_symlinks } = running;
+      const { path: vaultPath, trash, follow_symlinks } = running;
+      const server = { ...running.server, log_queries };
       const overlaid = isObject(data)
         ? { ...data, server, vault: { ...(isObject(data.vault) ? data.vault : {}), path: vaultPath, trash, follow_symlinks } }
         : data;
@@ -436,7 +444,7 @@ export class ConfigManager {
     const moved = next.configPath !== this.config.configPath;
     this.config = next;
     this.onReload?.();
-    if (pending) this.log.error(`Config reload: ${pending}; restart-only settings (server, vault path, trash, symlinks) keep their running values until a restart; applied everything else`);
+    if (pending) this.log.error(`Config reload: ${pending}. Listener, body limit, vault path, trash and symlinks keep their running values until a restart. Applied valid reloadable settings`);
     this.log.info(`Config reloaded (${next.accounts.size} accounts)`);
     // The new config is live whatever happens to the watch: a revocation must not depend on it.
     if (moved && this.watchers.length > 0) {

@@ -32,7 +32,7 @@ Implicitly the machine also has the file on disk, so the real state is the pair 
 - **Debouncing**: the folder watcher saw the file change; a 200 ms timer is pending.
 - **Diverged(invalid)**: the file doesn't parse, or the base config is invalid outside the restart-only settings;
   the previous config stays active.
-- **PendingRestart**: the file changes a restart-only setting (`server.*`, `vault.path`,
+- **PendingRestart**: the file changes a restart-only setting (`server.host`, `server.port`, `server.max_body`, `vault.path`,
   `vault.trash`, `vault.follow_symlinks`), or has an invalid value there. Those keep their
   running values; everything else in the file is active.
 - **Closed**: watcher and timer stopped.
@@ -55,6 +55,7 @@ Implicitly the machine also has the file on disk, so the real state is the pair 
 | Debouncing / any | timer fires, or `SIGHUP` → `reload()` | InSync (new config) | file valid, restart-only settings unchanged | `config.ts:349-376` |
 | Debouncing / any | `reload()` | PendingRestart (new config; running restart-only values put back *before* the schema check; vault root reused as is; error logged) | file valid apart from restart-only settings | `config.ts:353-367, 372-373` |
 | Debouncing / any | `reload()` | Apply valid base, disable embeddings | invalid embeddings section only | `ConfigManager.reload` |
+| Debouncing / any | `reload()` | Keep previous logging preference, apply valid changes | invalid `server.log_queries` | `ConfigManager.reload` |
 | Debouncing / any | `reload()` | Diverged(invalid) | parse error, or invalid elsewhere | `ConfigManager.reload` |
 | any | `close()` | Closed | | `config.ts:388-391` |
 
@@ -647,7 +648,7 @@ I7-I11 are the review round: they complete I2, I3, I4, I5 and I6. I12 implements
 ### I8. Reload: pin the running restart-only values, before validation
 - **Bugs:** B13.
 - **Impact:** security.
-- **Fix:** `reload()` puts the running `server` and `vault.path`/`trash`/`follow_symlinks` into the
+- **Fix:** `reload()` puts the running listener settings, body limit and `vault.path`/`trash`/`follow_symlinks` into the
   parsed YAML *before* the schema check, and compiles with the running canonical vault root
   (`compileConfig(…, runningVault)`), so nothing is resolved again. Policy: restart-only settings
   that changed or are invalid are reported in the log and wait for a restart; everything else that

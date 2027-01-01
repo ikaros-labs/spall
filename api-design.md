@@ -302,6 +302,7 @@ server:
   host: 127.0.0.1          # bind to the tailnet IP on hermes
   port: 8787
   max_body: 10mb
+  log_queries: true        # set false to redact q in server logs
 
 vault:
   path: /srv/obsidian/vault
@@ -348,7 +349,8 @@ accounts:
 ```
 
 - **Strict validation.** A zod schema rejects unknown keys and wrong types at startup. The same schema is exported as JSON Schema, so your editor can autocomplete the config.
-- **Hot reload.** A file change or SIGHUP applies accounts and tokens immediately. The running listener, vault path, trash and symlink settings stay in effect until restart. A bad `embeddings` section disables embedding on an otherwise valid reload. If YAML parsing or base validation fails the old config stays active.
+- **Hot reload.** A file change or SIGHUP applies accounts, tokens and `server.log_queries` immediately. The running listener, body limit, vault path, trash and symlink settings stay in effect until restart. An invalid `log_queries` value keeps the previous setting. A bad `embeddings` section disables embedding on an otherwise valid reload. If YAML parsing or base validation fails the old config stays active.
+- **Request logs.** At info level Spall logs the method, URL and remote address on arrival, then status and elapsed time on completion. Both records share a request ID. This includes rejected requests and internal REST calls from MCP tools. By default URLs include search text. With `server.log_queries: false`, each `q` value appears as `[redacted]`, other parameters remain visible and unexpected search errors omit the question. Embedding progress and failure messages never include questions or note text.
 - **Tokens.**
   - Tokens look like `spl_` + 43 base64url characters (256 random bits). The prefix lets secret scanners spot a leaked token.
   - The config stores only a SHA-256 hash of each token. Because the tokens are high-entropy, a slow hash like bcrypt isn't needed.
@@ -358,7 +360,7 @@ accounts:
   - **intent**, before the vault is touched: `phase: "intent"`, `time`, `account`, `token`, `path`, `via` for MCP tool calls, and what is known beforehand (`old_rev`, `new_rev`, `destination`, `ops`, `recursive`). If it can't be appended, the write is refused with 500 `audit_unavailable` and nothing changes.
   - **result**, after the change: `phase: "result"`, `outcome: "ok"` plus what is known only afterwards (`trash` for deletes, `path` for `POST /v1/notes`), or `outcome: "failed"` and `error` (an API code such as `already_exists`, `move_incomplete`, or an errno such as `ENOSPC`). If it can't be appended, the client still gets the real outcome and the server logs an error.
 
-  Requests rejected before the intent (auth, permissions, `If-Match`) aren't logged. An intent without a result means the outcome is unknown (the result line was lost or the server stopped); the vault shows what happened.
+  Requests rejected before the intent (auth, permissions, `If-Match`) have no audit entry. An intent without a result means the outcome is unknown (the result line was lost or the server stopped). The vault shows what happened.
 
 ### CLI
 ```

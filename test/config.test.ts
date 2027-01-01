@@ -47,12 +47,25 @@ describe('config', () => {
         expires: 2030-01-01`),
     );
     const cfg = loadConfig(cfgFile());
-    expect(cfg.server).toEqual({ host: '127.0.0.1', port: 8787, maxBody: 10 * 1024 * 1024 });
+    expect(cfg.server).toEqual({ host: '127.0.0.1', port: 8787, maxBody: 10 * 1024 * 1024, logQueries: true });
     expect(cfg.trash).toEqual(['.trash']);
     const bot = cfg.accounts.get('bot')!;
     expect(bot.root).toEqual(['Reading List']);
     expect(bot.rateLimit).toMatchObject({ limit: 120, windowMs: 60_000 });
     expect(cfg.tokensByHash.get(hashToken('x'))?.account.name).toBe('bot');
+  });
+
+  it('keeps queries private on a bad reload while still revoking tokens', () => {
+    const config = base(`  a:\n    access: { .: read }\n    tokens: [{ name: t, sha256: ${hashToken('x')} }]`);
+    write(`server: { log_queries: false }\n${config}`);
+    const m = ConfigManager.load(cfgFile(), { info() {}, error() {} });
+    expect(m.current.server.logQueries).toBe(false);
+    expect(m.current.tokensByHash.size).toBe(1);
+    write(`server: { log_queries: oops }\n${base('  a: { access: { .: read } }')}`);
+    expect(problems(() => loadConfig(cfgFile())).join()).toMatch(/server\.log_queries/);
+    expect(m.reload()).toBe(true);
+    expect(m.current.server.logQueries).toBe(false);
+    expect(m.current.tokensByHash.size).toBe(0);
   });
 
   it('rejects unknown keys and typos', () => {

@@ -268,7 +268,7 @@ rev: sha256:082f85f1f14f1b25  (changed lines: +1 −0)
 
 ## Configuration
 
-The config file must live **outside** the vault. It reloads when the file changes or on `SIGHUP`. Unparseable YAML or an invalid base config leaves the old config active. An invalid `embeddings` block alone disables embeddings on reload so grants and token revocations still take effect. Changes to `server`, `vault.path`, `vault.trash` and `vault.follow_symlinks` take effect on restart.
+The config file must live **outside** the vault. It reloads when the file changes or on `SIGHUP`. Unparseable YAML or an invalid base config leaves the old config active. An invalid `embeddings` block alone disables embeddings on reload so grants and token revocations still take effect. Changes to `server.host`, `server.port`, `server.max_body`, `vault.path`, `vault.trash` and `vault.follow_symlinks` take effect on restart.
 
 ```yaml
 version: 1
@@ -276,6 +276,7 @@ server:
   host: 127.0.0.1          # default
   port: 8787               # default
   max_body: 10mb           # default
+  log_queries: true        # default. Set false to hide search text in server logs
 vault:
   path: /srv/vault         # relative paths are relative to the config file
   trash: .trash            # DELETE moves files here; "none" = only permanent delete
@@ -303,6 +304,10 @@ accounts:
       fence_untrusted: true
     tokens: []             # managed by `spall token`
 ```
+
+**Request logs**
+
+By default Spall logs the full request URL, including search text. This includes rejected requests and REST calls made by MCP tools, with or without embeddings. Set `server.log_queries: false` to replace each `q` value with `[redacted]` and hide the search text in unexpected search errors. The change takes effect on reload. Other parameters, such as `folder` and `limit`, stay visible.
 
 **Levels**
 

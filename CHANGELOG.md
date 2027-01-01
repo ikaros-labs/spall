@@ -4,7 +4,8 @@
 
 - **Optional search by meaning** combines word search with the closest passage in each readable note. Use `GET /v1/search?mode=hybrid&q=…` or `spall search --hybrid`. With embeddings enabled, MCP's `spall_search` uses hybrid search for plain questions automatically. Explicit word matching and operators keep their previous behaviour.
 - An optional [embeddings configuration](README.md#search-by-meaning) sends readable titles, body passages and questions to an OpenAI-compatible provider. Indexing runs in the background with an owner-only cache outside the vault. Results mark weak matches and incomplete coverage. Word search continues during outages.
-- Search request URLs are omitted from server request logs. An invalid embeddings setting on reload no longer holds up changes to grants or tokens.
+- Request logs keep full URLs by default, including searches made through MCP. Set `server.log_queries: false` to redact `q` and hide search text in unexpected errors. The setting takes effect on reload.
+- An invalid embeddings setting on reload no longer holds up changes to grants or tokens.
 
 ## 1.4.0 — 2026-12-16
 

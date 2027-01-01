@@ -33,7 +33,7 @@ describe('revocation takes effect at reload', () => {
       writeFileSync(env.configPath, edit + narrowed);
       expect(configs.reload()).toBe(true);
       expect(errors.at(-1)).toMatch(/restart/);
-      expect(configs.current.server).toEqual({ host: '127.0.0.1', port: 8787, maxBody: 10 * 1024 * 1024 });
+      expect(configs.current.server).toEqual({ host: '127.0.0.1', port: 8787, maxBody: 10 * 1024 * 1024, logQueries: true });
       expect((await me(app, 'tok-reader')).statusCode).toBe(401);
       const hidden = await app.server.inject({ method: 'GET', url: '/v1/notes/Notes/Private/Secret.md', headers: { authorization: 'Bearer tok-other' } });
       expect(hidden.statusCode).toBe(404);

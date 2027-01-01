@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import Fastify, { LogController, type FastifyInstance, type FastifyServerOptions } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyServerOptions } from 'fastify';
 import type { Account } from '../config.js';
 import { ApiError } from '../errors.js';
 import { INJECT_HEADER, isInjected, VIA_HEADER } from '../mcp/caller.js';
 import { hashToken, isExpired } from '../tokens.js';
 import { baseRoutes } from './bases.js';
-import { Ctx, sendError, type Services } from './context.js';
+import { Ctx, header, sendError, type Services } from './context.js';
 import { fileRoutes } from './files.js';
 import { folderRoutes } from './folders.js';
 import { graphRoutes } from './graph.js';
@@ -26,6 +26,33 @@ export function isAuthed(url: string): boolean {
 /** Longest accepted request URL (path plus query string). */
 const MAX_URL = 16 * 1024;
 
+// Work on the raw query string: retain the exact spelling of other parameters,
+// even on invalid requests. The only percent encoding of the name "q" is "%71".
+const QUERY_VALUE = /(^|&)(q|%71)=([^&]*)/g;
+
+function logUrl(url: string) {
+  const start = url.indexOf('?') + 1;
+  return start ? url.slice(0, start) + url.slice(start).replace(QUERY_VALUE, '$1$2=[redacted]') : url;
+}
+
+/** An exception can echo the raw URL or a parsed search term in both message
+ * and stack. Do not copy arbitrary properties or nested causes in private mode. */
+function privateSearchError(err: unknown, req: FastifyRequest) {
+  if (!(err instanceof Error)) return new Error('Search failed');
+  const query = req.url.slice(req.url.indexOf('?') + 1);
+  const { q } = req.query as { q?: string | string[] };
+  const values = new Set((Array.isArray(q) ? q : [q ?? '']).map((v) => v.trim()));
+  for (const m of query.matchAll(QUERY_VALUE)) values.add(m[3]!);
+  const token = req.headers.authorization?.replace(/^Bearer\s+/i, '');
+  if (token) values.add(token);
+  const hidden = [...values].filter(Boolean).sort((a, b) => b.length - a.length);
+  const scrub = (text: string) => hidden.reduce((s, value) => s.replaceAll(value, '[redacted]'), text);
+  const safe = new Error(scrub(err.message));
+  safe.name = scrub(err.name);
+  safe.stack = err.stack && scrub(err.stack);
+  return safe;
+}
+
 /** Fixed-window rate limit per account. */
 class RateLimiter {
   private windows = new Map<string, { start: number; count: number; limit: number }>();
@@ -45,10 +72,34 @@ class RateLimiter {
 }
 
 export function buildServer(s: Services, opts: { logger?: FastifyServerOptions['logger'] } = {}): FastifyInstance {
+  const logger = typeof opts.logger === 'object' ? opts.logger : {};
+  const privateRequests = new WeakSet<FastifyRequest>();
   const app = Fastify({
-    logger: opts.logger ?? false,
-    // Fastify's default request log includes the complete URL (including search q).
-    logController: new LogController({ disableRequestLogging: (req) => !!s.embeddings || req.url.startsWith('/v1/search') }),
+    logger: opts.logger && {
+      ...logger,
+      hooks: {
+        ...logger.hooks,
+        // Also protect a Spall token pasted into a URL or echoed by an exception.
+        streamWrite(line) {
+          return (logger.hooks?.streamWrite?.(line) ?? line).replace(/spl_[\w-]{43}/g, '[redacted]');
+        },
+      },
+      serializers: {
+        ...logger.serializers,
+        // Fastify logs before onRequest, including for injected MCP calls.
+        // Keep its standard fields and never log Authorization or the body.
+        req(req: FastifyRequest) {
+          return {
+            method: req.method,
+            url: s.config().server.logQueries ? req.url : logUrl(req.url),
+            version: header(req, 'accept-version'),
+            host: req.host,
+            remoteAddress: req.ip,
+            remotePort: req.socket?.remotePort,
+          };
+        },
+      },
+    },
     bodyLimit: s.config().server.maxBody,
     routerOptions: { maxParamLength: 10_000 },
     genReqId: () => randomUUID(),
@@ -69,6 +120,8 @@ export function buildServer(s: Services, opts: { logger?: FastifyServerOptions['
   app.addContentTypeParser(['text/markdown', 'text/plain'], { parseAs: 'string' }, (_req, body, done) => done(null, body));
 
   app.addHook('onRequest', async (req) => {
+    // Keep an in-flight search private even if logging is enabled mid-request.
+    if (!s.config().server.logQueries) privateRequests.add(req);
     if (req.url.length > MAX_URL) throw new ApiError(414, 'invalid_request', `URL is longer than ${MAX_URL} characters`);
     if (!isAuthed(req.url)) return;
     const mcp = req.url.split('?')[0] === '/mcp';
@@ -107,8 +160,8 @@ export function buildServer(s: Services, opts: { logger?: FastifyServerOptions['
     if (e.statusCode && e.statusCode >= 400 && e.statusCode < 500) {
       return sendError(reply, new ApiError(e.statusCode, 'invalid_request', e.message), req.id);
     }
-    if (req.url.split('?')[0] === '/v1/search') req.log.error('Search failed');
-    else req.log.error(err);
+    const hideQuery = privateRequests.has(req) || !s.config().server.logQueries;
+    req.log.error(hideQuery && req.routeOptions.url === '/v1/search' ? privateSearchError(err, req) : err);
     return sendError(reply, new ApiError(500, 'internal', 'Internal error'), req.id);
   });
 

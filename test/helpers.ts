@@ -2,7 +2,7 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { InjectOptions, LightMyRequestResponse } from 'fastify';
+import type { FastifyServerOptions, InjectOptions, LightMyRequestResponse } from 'fastify';
 import { stringify } from 'yaml';
 import { createApp, type App } from '../src/app.js';
 import { ConfigManager } from '../src/config.js';
@@ -79,6 +79,7 @@ export function writeConfig(
 export async function setup(
   opts: {
     watch?: boolean;
+    logger?: FastifyServerOptions['logger'];
     fixture?: string;
     accounts?: Record<string, AccountSpec>;
     vault?: Record<string, unknown>;
@@ -97,7 +98,7 @@ export async function setup(
   const auditPath = path.join(dir, 'audit.jsonl');
   writeConfig(configPath, vault, { vault: opts.vault, audit: auditPath, accounts: opts.accounts, stats: opts.stats, embeddings: opts.embeddings });
   const configs = ConfigManager.load(configPath, { info() {}, error() {} });
-  const app = await createApp(configs, { watch: opts.watch });
+  const app = await createApp(configs, { watch: opts.watch, logger: opts.logger });
   const env: TestEnv = {
     dir,
     vault,
