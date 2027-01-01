@@ -30,6 +30,7 @@ export function mcpRoutes(app: FastifyInstance, s: Services) {
     const q = parse(McpQuery, req.query, 'query');
     const a = ctx.account;
     const tools = visibleTools(a.grants, a.mcp, {
+      hybrid: !!s.embeddings,
       read_only: q.read_only === '1' || q.read_only === 'true',
       tools: q.tools ? q.tools.split(',').map((t) => t.trim()) : null,
     });

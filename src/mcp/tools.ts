@@ -82,31 +82,36 @@ const whoami = tool({
   },
 });
 
-const search = tool({
+const searchTool = (hybrid: boolean) => tool({
   name: 'spall_search',
   title: 'Search notes',
-  description:
+  description: hybrid ?
+    'Search readable notes or find notes related to one note. Give exactly one of query or related_to. Ask a plain question in English or Russian for keyword and meaning matches. The configured embedding provider receives the question. Weak matches may be irrelevant. Verify snippets with spall_read. Explicit match or operators use words only.' :
     'Full-text search (BM25) over the notes you can read, or notes related to one note. Give exactly one of query or related_to. Whole words (stemmed) match in titles, folder names, tags, frontmatter values and text. Returns paths, snippets with their heading, not bodies; read a hit with spall_read. Search doesn\'t translate: when nothing matches, the reply says which languages the notes are in, so search again in those.',
   input: z.object({
-    query: z.string().optional().describe('Search words; "quoted phrases", -excluded, tag:x, path:x'),
+    query: z.string().optional().describe(hybrid ? 'A question or search words. Use "quoted phrases", -excluded or prefix* for word search.' : 'Search words; "quoted phrases", -excluded, tag:x, path:x'),
     related_to: z.string().optional().describe('Note path: find notes similar to it instead'),
     folder,
-    match: z.enum(['all', 'any']).default('all').describe('Require all words (default) or any'),
+    match: hybrid ? z.enum(['all', 'any']).optional().describe('Word search only. Omit for hybrid search.')
+      : z.enum(['all', 'any']).default('all').describe('Require all words (default) or any'),
     limit: z.number().int().min(1).max(100).default(20),
     cursor,
   }),
-  annotations: RO,
+  annotations: hybrid ? { ...RO, openWorldHint: true } : RO,
   needs: ['read'],
   async run(ctx, a) {
     if ((a.query === undefined) === (a.related_to === undefined)) throw new ToolError('invalid_request', 'Give exactly one of query or related_to');
-    const fields = 'path,name,score,snippet,heading,modified';
+    const mode = hybrid && a.query !== undefined && a.match === undefined ? 'hybrid' : undefined;
+    const fields = 'path,name,score,snippet,heading,modified' + (mode ? ',match,weak' : '');
     const url =
       a.query !== undefined
-        ? `/v1/search${qs({ q: a.query, folder: a.folder, match: a.match, limit: a.limit, cursor: a.cursor, fields })}`
+        ? `/v1/search${qs({ q: a.query, folder: a.folder, mode, match: a.match, limit: a.limit, cursor: a.cursor, fields })}`
         : `/v1/related${qs({ path: a.related_to, folder: a.folder, limit: a.limit, cursor: a.cursor, fields })}`;
     const { json } = await api(ctx, { method: 'GET', url });
-    const data = paged(json, { scope: json.scope, total: json.total, results: json.results, ...(json.hint ? { hint: json.hint } : {}) });
+    const data = paged(json, { scope: json.scope, total: json.total, results: json.results,
+      ...(json.mode ? { mode: json.mode, partial: json.partial } : {}), ...(json.hint ? { hint: json.hint } : {}) });
     if (json.total !== 0) return withNotes(ctx, data, { item: ['snippet', 'heading'] });
+    if (json.mode) return { data };
     const sc = json.scope as { folder: string; notes: number };
     const where = `${sc.folder === '' ? 'all folders you can read' : `"${sc.folder}"`} (${sc.notes} notes)`;
     const what = a.query !== undefined ? `"${a.query}"` : `notes related to "${a.related_to}"`;
@@ -114,6 +119,9 @@ const search = tool({
     return { data, text: `No matches for ${what} in ${where}. ${languages ? `${languages} ` : ''}Also try match=any, a prefix*, fewer words, or another folder.` };
   },
 });
+
+const search = searchTool(false);
+const hybridSearch = searchTool(true);
 
 /** `next_cursor` only when there is a next page. */
 const paged = (json: Record<string, unknown>, data: Record<string, unknown>) => (json.next_cursor ? { ...data, next_cursor: json.next_cursor } : data);
@@ -463,6 +471,7 @@ if (TOOLS.map((t) => t.name).join() !== TOOL_NAMES.join()) throw new Error('TOOL
 export interface Narrowing {
   read_only?: boolean;
   tools?: readonly string[] | null;
+  hybrid?: boolean;
 }
 
 /**
@@ -476,15 +485,15 @@ export function visibleTools(grants: { permissions: readonly string[] }[], ...na
     return narrowings.every(
       (n) => !(n.read_only && t.annotations.readOnlyHint !== true) && !(n.tools && !n.tools.includes(t.name)),
     );
-  });
+  }).map((t) => t === search && narrowings.some((n) => n.hybrid) ? hybridSearch : t);
 }
 
 /**
  * Runs one tool outside MCP (the CLI): validates `args` with the tool's schema and returns its
  * output. Throws ToolError for REST errors and invalid arguments.
  */
-export async function runTool(name: ToolName, caller: Caller, args: Record<string, unknown>, opts: { fence: boolean }): Promise<ToolOutput> {
-  const t = TOOLS.find((x) => x.name === name)!;
+export async function runTool(name: ToolName, caller: Caller, args: Record<string, unknown>, opts: { fence: boolean; hybrid?: boolean }): Promise<ToolOutput> {
+  const t = name === 'spall_search' && opts.hybrid ? hybridSearch : TOOLS.find((x) => x.name === name)!;
   const parsed = t.input.safeParse(args);
   if (!parsed.success) {
     throw new ToolError('invalid_request', parsed.error.issues.map((i) => `${i.path.join('.') || '(args)'}: ${i.message}`).join('; '));

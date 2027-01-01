@@ -30,9 +30,9 @@ Implicitly the machine also has the file on disk, so the real state is the pair 
 
 - **InSync**: the active config was compiled from the file as it is.
 - **Debouncing**: the folder watcher saw the file change; a 200 ms timer is pending.
-- **Diverged(invalid)**: the file doesn't parse, or is invalid outside the restart-only settings;
+- **Diverged(invalid)**: the file doesn't parse, or the base config is invalid outside the restart-only settings;
   the previous config stays active.
-- **PendingRestart**: the file changes a restart-only setting (`server.*`, `vault.path`,
+- **PendingRestart**: the file changes a restart-only setting (`server.host`, `server.port`, `server.max_body`, `vault.path`,
   `vault.trash`, `vault.follow_symlinks`), or has an invalid value there. Those keep their
   running values; everything else in the file is active.
 - **Closed**: watcher and timer stopped.
@@ -54,12 +54,13 @@ Implicitly the machine also has the file on disk, so the real state is the pair 
 | Debouncing | another change | Debouncing (timer restarted) | | `config.ts:383` |
 | Debouncing / any | timer fires, or `SIGHUP` → `reload()` | InSync (new config) | file valid, restart-only settings unchanged | `config.ts:349-376` |
 | Debouncing / any | `reload()` | PendingRestart (new config; running restart-only values put back *before* the schema check; vault root reused as is; error logged) | file valid apart from restart-only settings | `config.ts:353-367, 372-373` |
-| Debouncing / any | `reload()` | Diverged(invalid) | parse error, or invalid elsewhere | `config.ts:368-371` |
+| Debouncing / any | `reload()` | Apply valid base, disable embeddings | invalid embeddings section only | `ConfigManager.reload` |
+| Debouncing / any | `reload()` | Keep previous logging preference, apply valid changes | invalid `server.log_queries` | `ConfigManager.reload` |
+| Debouncing / any | `reload()` | Diverged(invalid) | parse error, or invalid elsewhere | `ConfigManager.reload` |
 | any | `close()` | Closed | | `config.ts:388-391` |
 
-Requests read `s.config()` once in `onRequest` (`server.ts:75`) and keep the `Account` they got,
-so a reload never changes the rules in the middle of a request (see M5 for what that means for
-queued writes).
+Requests normally keep the `Account` from `onRequest` (see M5 for queued writes).
+Hybrid search rechecks the token and scope after waiting for the provider (M10a).
 
 **Invalid states (fixed).**
 - **B4** (fixed by I3): a reload that changed a restart-only setting was rejected as a whole,
@@ -431,15 +432,57 @@ on every change.
 | Syncing | pass ends, version moved during it | Syncing (another pass) | `search/index.ts:128` |
 | Syncing | pass ends, version unchanged | Synced | `search/index.ts:143` |
 
-Invariant I10.1: a query returns results computed from a sync at least as new as the index version
-when the query started. Holds: each pass re-checks the version. A note read during a pass may be
-newer than the rev it is stored under; the next refresh changes the rev and the note is read again.
+Invariant I10.1. A query uses a sync at least as new as the index version when the query
+started. Each pass rechecks the version. A read may return newer bytes than its indexed
+revision. Sync records whether those bytes match. Only a verified body matching the current
+entry may enter the embedding queue or the hybrid ranking pool.
 Invariant I10.2 (scoping): statistics are keyed by the `Account` object, so a config reload (new
 objects) never reuses another grant set's statistics. Holds.
 
 Bases use the same scheme: `EngineCache` is keyed by `[index.version, property types, config
 generation]` (`http/bases.ts:89-95`), `PropertyTypes` by the mtime of `.obsidian/types.json`. No
 violations found.
+
+---
+
+## M10a. Optional passage index
+
+The server owns one in-process index in `src/search/embeddings.ts`. It shares M9 and M10.
+With no `embeddings` setting it creates no scheduler, provider requests or files.
+
+| From | Event | Next state |
+| --- | --- | --- |
+| Off | valid config at startup or reload | Load owner-only cache asynchronously, then reconcile |
+| Ready or indexing | vault refresh or grant change | Coalesce events, reconcile against current entries and permissions |
+| Reconciling | readable verified note, missing content keys | Queue all missing passages, with the title on each |
+| Indexing | complete note | Its current passages are eligible together |
+| Indexing | error, timeout or wrong vector | Retain word search, retry missing work with backoff |
+| Any active state | provider or cache settings change | Cancel outstanding work, start a new index |
+| Any active state | removal or invalid settings at reload | Cancel work and disable the index |
+
+**Eligibility.** At least one account must be able to read both the logical path and the
+real target. Both must pass the extra embedding exclusions. Recheck the entry and grants
+before dispatch and after completion. A changed revision, move or deletion makes old
+associations unusable. A grant loss immediately affects visibility. Reconciliation removes
+unreferenced keys. A move keeping the same title and body can reuse the content.
+
+**Storage.** The binary cache uses checksummed shards, partitioned by a digest of format
+version, endpoint, model, requested dimensions and exact passage input. Each shard records
+the actual vector width. Temporary files are private and renamed over completed shards in
+batches. A crash can lose unfinished work. Invalid records are misses. With a disk failure
+the server can still index in memory. Treat an in-place replacement behind an unchanged
+model name as a new model and clear the cache while stopped.
+
+**Scheduling.** Each OpenAI-compatible request carries one input. Only one runs at a time.
+Backfill submits its next passage after completion so queued questions go first. The question
+deadline is three seconds including queue time. A background call gets fifteen seconds.
+Overflow and failures degrade to word search. Only coarse progress goes to the server log.
+
+**Ranking.** After a question returns, rebind the original token to the same account name,
+resolve the folder again and sync. Recheck auth after the last await. Use a single visible
+pool for BM25, similarity, totals and snippets. Apply the top-20 limit after selecting each
+note's best passage. Only missing eligible passages in this pool affect coverage. No global
+version or queue length enters a response or cursor. See [hybrid requests](../api-design.md#hybrid-requests).
 
 ---
 
@@ -605,7 +648,7 @@ I7-I11 are the review round: they complete I2, I3, I4, I5 and I6. I12 implements
 ### I8. Reload: pin the running restart-only values, before validation
 - **Bugs:** B13.
 - **Impact:** security.
-- **Fix:** `reload()` puts the running `server` and `vault.path`/`trash`/`follow_symlinks` into the
+- **Fix:** `reload()` puts the running listener settings, body limit and `vault.path`/`trash`/`follow_symlinks` into the
   parsed YAML *before* the schema check, and compiles with the running canonical vault root
   (`compileConfig(…, runningVault)`), so nothing is resolved again. Policy: restart-only settings
   that changed or are invalid are reported in the log and wait for a restart; everything else that

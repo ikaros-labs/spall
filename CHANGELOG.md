@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Optional search by meaning** combines word search with the closest passage in each readable note. Use `GET /v1/search?mode=hybrid&q=…` or `spall search --hybrid`. With embeddings enabled, MCP's `spall_search` uses hybrid search for plain questions automatically. Explicit word matching and operators keep their previous behaviour.
+- An optional [embeddings configuration](README.md#search-by-meaning) sends readable titles, body passages and questions to an OpenAI-compatible provider. Indexing runs in the background with an owner-only cache outside the vault. Results mark weak matches and incomplete coverage. Word search continues during outages.
+- Request logs keep full URLs by default, including searches made through MCP. Set `server.log_queries: false` to redact `q` and hide search text in unexpected errors. The setting takes effect on reload.
+- An invalid embeddings setting on reload no longer holds up changes to grants or tokens.
+
 ## 1.4.0 — 2026-12-16
 
 - **New: `GET /v1/graph/{path}`, the note → link graph the account can read**, in one response, for graph views such as Graph Lab. Notes are nodes (title, folder, tags, mtime, ctime, word count, aliases) and links are directed edges, duplicates collapsed into `count`, embeds marked `embed: true`, self-links dropped. `include_folder`, `exclude_folder`, `include_tag` and `exclude_tag` (repeatable) filter the notes; `attachments=true`, `unresolved=true` and `tags=true` add linked files, unresolved links and tag nodes (tags match in any case and keep the case of their first note). A link to a readable note that is filtered out is dropped; a link to a note the account can't read is an unresolved link named by its text, exactly like a link to a note that doesn't exist. Built from the in-memory index only, with an ETag and 304 for `If-None-Match`. See *GET /v1/graph* in api-design.md.

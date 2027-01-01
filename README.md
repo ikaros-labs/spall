@@ -26,7 +26,7 @@ Spall gives each of them its own account:
 - **Notes, files and folders**: read, create, section-level `PATCH`, frontmatter edits, move, trash, and an audit log of every write.
 - **Agents**: a built-in MCP server (`/mcp` over HTTP, or `spall mcp` over stdio) and a `spall` CLI, both with the same tokens and scopes. An agent only sees the tools its grants allow.
 - **Bases**: evaluates Obsidian `.base` files and ad-hoc queries without Obsidian.
-- **Search** (BM25, English + Russian stemming), related notes, stats and Prometheus metrics, all computed over only what the account can read.
+- **Search** with English and Russian stemming and optional [search by meaning](#search-by-meaning). Search, related notes, stats and Prometheus metrics use only what the account can read.
 - **One YAML file** with hot reload, and a CLI that explains *why* an account can or can't reach a path.
 
 ## Quickstart (60 seconds)
@@ -159,7 +159,7 @@ Agents can use Spall without any glue code: through the **MCP endpoint** `POST /
 | Tool | What it does | Needs |
 |---|---|---|
 | `spall_whoami` | Root, effective grants (hidden folders left out), rate limit and the MCP tools the account sees | – |
-| `spall_search` | BM25 search over titles, folder names, tags, frontmatter values and text, or notes related to a note; paths and snippets with their heading, no bodies | `read` |
+| `spall_search` | Find words, ask a question by meaning when embeddings are configured, or find related notes. Returns paths and snippets with their heading | `read` |
 | `spall_list` | Folder entries (filtered by frontmatter with `where`/`missing`), a folder tree with note counts (`view=tree`), or tags with counts | `read` |
 | `spall_read` | A note as markdown, outline (headings + `rev`, no body), frontmatter, one section, or its backlinks; a `.base` file's YAML or its views; long notes are cut at `max_chars` | `read` |
 | `spall_query_base` | Evaluate a `.base` view or an ad-hoc Bases query | `read` |
@@ -237,7 +237,7 @@ Any other stdio client: run `npx -y @ikaros-labs/spall mcp` with `SPALL_URL` and
 
 ```
 spall whoami                                   # root, grants (one line per folder), rate limit, MCP tools
-spall search <query> [--folder F] [--any] [--limit N] | spall search --related <path>
+spall search <query> [--folder F] [--any | --hybrid] [--limit N] | spall search --related <path>
 spall ls [folder] [--all] [--sort -modified] [--frontmatter] [--where "Status=Done"] [--missing Key]   # --missing: absent or empty (Key:, "", [])
 spall tree [folder] [--depth N] [--limit N]    # folders only, indented, with note counts
 spall tags [folder]
@@ -268,7 +268,7 @@ rev: sha256:082f85f1f14f1b25  (changed lines: +1 −0)
 
 ## Configuration
 
-The config file must live **outside** the vault (the server refuses to start otherwise). It reloads when the file changes or on `SIGHUP`. If the new version is invalid, the server keeps the old one and logs why. Changes to `server` and to `vault.path`, `vault.trash` and `vault.follow_symlinks` need a restart: a reload keeps the running values, applies everything else (accounts, tokens, grants) and logs that a restart is needed.
+The config file must live **outside** the vault. It reloads when the file changes or on `SIGHUP`. Unparseable YAML or an invalid base config leaves the old config active. An invalid `embeddings` block alone disables embeddings on reload so grants and token revocations still take effect. Changes to `server.host`, `server.port`, `server.max_body`, `vault.path`, `vault.trash` and `vault.follow_symlinks` take effect on restart.
 
 ```yaml
 version: 1
@@ -276,6 +276,7 @@ server:
   host: 127.0.0.1          # default
   port: 8787               # default
   max_body: 10mb           # default
+  log_queries: true        # default. Set false to hide search text in server logs
 vault:
   path: /srv/vault         # relative paths are relative to the config file
   trash: .trash            # DELETE moves files here; "none" = only permanent delete
@@ -304,6 +305,10 @@ accounts:
     tokens: []             # managed by `spall token`
 ```
 
+**Request logs**
+
+By default Spall logs the full request URL, including search text. This includes rejected requests and REST calls made by MCP tools, with or without embeddings. Set `server.log_queries: false` to replace each `q` value with `[redacted]` and hide the search text in unexpected search errors. The change takes effect on reload. Other parameters, such as `folder` and `limit`, stay visible.
+
 **Levels**
 
 | Level | Permissions |
@@ -324,6 +329,38 @@ accounts:
 - **404, not 403.** Anything the account can't read returns 404, exactly like a path that doesn't exist. 403 means "you can see this, but you may not do that" (e.g. writing with `read`).
 - Symlinks are not followed unless `follow_symlinks: true`; then the real path must be inside the vault and is checked against the grants again.
 
+## Search by meaning
+
+To find a Russian note with an English question, or a note that uses different words, add an optional top-level `embeddings` block. The same package and Docker image support both search modes. Without this block Spall makes no model requests and creates no vector cache.
+
+**Enabling this sends readable notes and search questions to the provider you choose.** In the background Spall sends titles and Markdown body passages of every note readable by **any** account, including newly granted notes. A cloud service receives this content even if nobody searches. Review its retention policy first. Spall skips dot paths, trash, `vault.exclude` and the additional vault-relative paths in `embeddings.exclude`. Those additional paths still participate in word search. An explicit reference or secret in a readable body travels with that body.
+
+```yaml
+embeddings:
+  url: http://127.0.0.1:11434/v1
+  model: qwen3-embedding:4b
+  cache: ./data/embeddings
+  # Optional settings
+  dimensions: 1024
+  exclude: [Journal]
+  # api_key_env: OPENAI_API_KEY
+  # query_prefix: ""
+  # weak_below: 0.45
+```
+
+Provide an OpenAI-compatible embeddings service and install the model there. Use the base URL ending in `/v1` or the full embeddings URL. In Docker, use an address reachable from the container. Use HTTPS for a remote provider. Redirects fail. For authentication, set `api_key_env` to the **name** of a server environment variable containing the key. If that variable is missing, Spall falls back to word search. Omit `dimensions` for the provider's native width. Set it only if the model supports it.
+
+Give Spall a dedicated, writable, owner-only directory outside the vault. Relative paths start beside the config file. Mount the directory persistently in Docker. Treat the vectors as sensitive. The server logs coarse indexing progress. Startup, writes and ordinary searches continue while the cache fills.
+
+```sh
+spall search --hybrid "what removes soldering residue?"
+spall search --hybrid "чем очистить плату после пайки?" --folder Electronics --json
+```
+
+REST and the CLI default to keyword search. Use `GET /v1/search?mode=hybrid&q=…` or `--hybrid` to opt in. **MCP uses hybrid automatically** for plain questions when enabled. Reconnect stdio clients after changing the setting. Explicit `match`, quoted phrases, exclusions and prefixes stay word-only. Search URLs can appear in proxies and client histories.
+
+Each hybrid hit says `keyword`, `meaning` or `both`. Check the snippet and read the note before relying on a match. The best available suggestions can all be irrelevant. `weak` flags low similarity without dropping results. Spall supplies a question prefix and a 0.45 warning threshold for `qwen3-embedding`. Other models need an explicit `weak_below` for warnings and use no prefix by default. A partial response means some eligible notes could only be searched by word. See [the search contract](api-design.md#get-v1searchq).
+
 ## API
 
 All endpoints are under `/v1` (plus `/mcp`, see [Agents](#agents-mcp--cli)) and take `Authorization: Bearer <token>`. Paths are relative to the account root, percent-encoded per segment; `.md` can be left off for notes. The full reference is [`openapi.json`](openapi.json), also served by every instance at `GET /openapi.json`.
@@ -342,7 +379,7 @@ All endpoints are under `/v1` (plus `/mcp`, see [Agents](#agents-mcp--cli)) and 
 | `GET /v1/tree/{path}` | Folder tree with note counts: `depth`, `limit` |
 | `GET /v1/count/{path}`, `GET /v1/tags` | Counts and tags over readable notes |
 | `GET /v1/bases/{path}`, `POST /v1/bases/{path}/query`, `POST /v1/query` | Obsidian Bases: read a `.base`, evaluate a view, or run an ad-hoc query |
-| `GET /v1/search`, `GET /v1/related` | BM25 search (`"phrases"`, `-exclusions`, `prefix*`) and more-like-this |
+| `GET /v1/search`, `GET /v1/related` | BM25 search (`"phrases"`, `-exclusions`, `prefix*`), optional hybrid search and more-like-this |
 | `GET /v1/stats`, `GET /v1/stats/metrics` | Created/modified series and counters, as JSON or Prometheus text |
 | `GET /v1/graph/{path}` | The note → link graph of readable notes: folder and tag filters, optional attachments, unresolved links and tags; ETag/304 |
 | `POST /mcp` | MCP (Streamable HTTP, stateless; not in the OpenAPI document) |
@@ -395,7 +432,7 @@ Found a vulnerability? See [SECURITY.md](SECURITY.md).
 | MCP | Built in: `/mcp` (HTTP) and `spall mcp` (stdio); tools follow the account's grants | No; needs a separate MCP server | Yes |
 | Obsidian commands, plugins, active file | No | Yes | Some |
 
-What Spall can't do: it doesn't run Obsidian commands or plugins (no Dataview, no Templater), doesn't rewrite links when you move notes, has no OAuth yet (so no Claude.ai or ChatGPT remote connectors; local and token-based MCP clients work), no file/attachment tools over MCP, no semantic/embedding search, and no admin API (accounts live in the YAML). One server serves one vault.
+Spall serves one vault per server. It doesn't run Obsidian commands or plugins, rewrite links on move, offer OAuth or expose files and attachments over MCP. Accounts live in YAML.
 
 ## Develop
 

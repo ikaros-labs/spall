@@ -65,6 +65,13 @@ export function parseQuery(query: string): Clause[] {
   return clauses;
 }
 
+/** Preserve explicit syntax, even if tokenisation removes a quoted or negated stopword. */
+export function plainQuestion(query: string) {
+  const clauses = parseQuery(query);
+  return clauses.length > 0 && !/["*]|(?:^|\s)(?:-|tag:|path:)/i.test(query)
+    && clauses.every((c) => c.kind === 'term' && !c.negate);
+}
+
 /** Whether `phrase` occurs as consecutive terms in `seq`. */
 export function containsPhrase(seq: readonly string[], phrase: readonly string[]): boolean {
   if (phrase.length === 0) return false;

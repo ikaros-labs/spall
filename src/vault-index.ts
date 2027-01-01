@@ -48,6 +48,7 @@ export class VaultIndex {
   private nextGen = 1;
   /** Bumped on every change, so caches built from the index know when they're stale. */
   version = 0;
+  onChange?: () => void;
 
   constructor(
     readonly root: string,
@@ -188,6 +189,7 @@ export class VaultIndex {
     // an unhandled rejection, which stops the process. The caller's `next` carries the error.
     const done = () => {
       if (this.pending.get(p) === next) this.pending.delete(p);
+      this.onChange?.();
     };
     next.then(done, done);
     return next;

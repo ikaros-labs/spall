@@ -2,7 +2,7 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { InjectOptions, LightMyRequestResponse } from 'fastify';
+import type { FastifyServerOptions, InjectOptions, LightMyRequestResponse } from 'fastify';
 import { stringify } from 'yaml';
 import { createApp, type App } from '../src/app.js';
 import { ConfigManager } from '../src/config.js';
@@ -53,6 +53,7 @@ export function writeConfig(
     audit?: string;
     accounts?: Record<string, AccountSpec>;
     stats?: Record<string, unknown>;
+    embeddings?: Record<string, unknown>;
   } = {},
 ) {
   const accounts = Object.fromEntries(
@@ -68,6 +69,7 @@ export function writeConfig(
       vault: { path: vault, ...extra.vault },
       ...(extra.audit ? { audit: { path: extra.audit } } : {}),
       ...(extra.stats ? { stats: extra.stats } : {}),
+      ...(extra.embeddings ? { embeddings: extra.embeddings } : {}),
       accounts,
     }),
   );
@@ -77,10 +79,12 @@ export function writeConfig(
 export async function setup(
   opts: {
     watch?: boolean;
+    logger?: FastifyServerOptions['logger'];
     fixture?: string;
     accounts?: Record<string, AccountSpec>;
     vault?: Record<string, unknown>;
     stats?: Record<string, unknown>;
+    embeddings?: Record<string, unknown>;
     prepare?: (vault: string) => void;
   } = {},
 ): Promise<TestEnv> {
@@ -92,10 +96,10 @@ export async function setup(
   opts.prepare?.(vault);
   const configPath = path.join(dir, 'spall.yaml');
   const auditPath = path.join(dir, 'audit.jsonl');
-  writeConfig(configPath, vault, { vault: opts.vault, audit: auditPath, accounts: opts.accounts, stats: opts.stats });
+  writeConfig(configPath, vault, { vault: opts.vault, audit: auditPath, accounts: opts.accounts, stats: opts.stats, embeddings: opts.embeddings });
   const configs = ConfigManager.load(configPath, { info() {}, error() {} });
-  const app = await createApp(configs, { watch: opts.watch });
-  return {
+  const app = await createApp(configs, { watch: opts.watch, logger: opts.logger });
+  const env: TestEnv = {
     dir,
     vault,
     configPath,
@@ -104,13 +108,14 @@ export async function setup(
     configs,
     req(account, o) {
       const headers = { ...(account ? { authorization: `Bearer tok-${account}` } : {}), ...o.headers };
-      return app.server.inject({ ...o, headers });
+      return env.app.server.inject({ ...o, headers });
     },
     async cleanup() {
-      await app.close();
+      await env.app.close();
       rmSync(dir, { recursive: true, force: true });
     },
   };
+  return env;
 }
 
 export const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/');
