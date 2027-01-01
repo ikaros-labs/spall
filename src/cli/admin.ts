@@ -156,7 +156,7 @@ async function serve(configPath: string) {
   const app = await createApp(configs, { watch: true, logger: { level: process.env.LOG_LEVEL ?? 'info' } });
   const { host, port } = configs.current.server;
   await app.server.listen({ host, port });
-  app.server.log.info(`Serving ${configs.current.vaultPath} (${app.index.size} entries indexed)`);
+  app.server.log.info(`Serving vault (${app.index.size} entries indexed)`);
   configs.watch();
   process.on('SIGHUP', () => configs.reload());
   const stop = async () => {

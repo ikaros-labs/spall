@@ -1,9 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { invalidRequest, notFound } from '../errors.js';
+import { ApiError, invalidRequest, notFound } from '../errors.js';
 import { join, parsePlainPath, withMdExtension } from '../paths.js';
 import type { Hit, Scope } from '../search/index.js';
-import { QueryError } from '../search/query.js';
+import { plainQuestion, QueryError } from '../search/query.js';
+import { isExpired } from '../tokens.js';
 import { entryName, type Entry } from '../vault-index.js';
 import { Ctx, iso, parse, project, type Services } from './context.js';
 import { doc } from './openapi.js';
@@ -18,7 +19,8 @@ const Paging = {
 
 const SearchQuery = z.object({
   q: z.string().trim().min(1, 'q is required').max(500),
-  match: z.enum(['all', 'any']).default('all'),
+  mode: z.enum(['keyword', 'hybrid']).default('keyword'),
+  match: z.enum(['all', 'any']).optional().describe('Require all words (default) or any. Explicit match always uses word search.'),
   limit: z.coerce.number().int().min(1).max(100).default(20),
   ...Paging,
 });
@@ -36,18 +38,19 @@ async function scopeOf(ctx: Ctx, folder: string): Promise<Scope> {
   return { key: ctx.account, folder: f.path, visible: ctx.visible };
 }
 
-async function results(
+function results(
   ctx: Ctx,
   scope: Scope,
   hits: Hit[],
   q: { limit: number; cursor?: string; fields?: string },
   kind: string,
   params: Record<string, unknown>,
+  notes: number,
 ) {
   const p = page(hits, q.limit, q.cursor, cursorKey([ctx.account.name, kind], params));
   return {
     // What was searched, so an empty result says where nothing matched.
-    scope: { folder: ctx.toApi(scope.folder), notes: await ctx.s.search.count(scope) },
+    scope: { folder: ctx.toApi(scope.folder), notes },
     total: hits.length,
     results: p.slice.map((h) => {
       const snip = h.snippet();
@@ -57,6 +60,7 @@ async function results(
           name: entryName(h.entry),
           score: Math.round(h.score * 1000) / 1000,
           matched: h.matched,
+          ...(h.match ? { match: h.match, weak: h.weak } : {}),
           snippet: snip.text,
           heading: snip.heading,
           tags: h.entry.meta?.tags ?? [],
@@ -85,20 +89,55 @@ async function noMatchHint(ctx: Ctx, scope: Scope, notes: number): Promise<strin
   return `${head} Notes in this scope are in ${list}; search is word-based and doesn't translate, ${tail}.`;
 }
 
+async function hybrid(ctx: Ctx, scope: Scope, q: z.output<typeof SearchQuery>) {
+  const { s, req, account, token } = ctx;
+  const engine = s.embeddings;
+  if (!engine) throw invalidRequest('Hybrid search requires configured embeddings');
+  const current = () => {
+    const auth = s.config().tokensByHash.get(token.sha256);
+    return auth?.account.name === account.name && !isExpired(auth.token.expires) ? auth : null;
+  };
+  const vector = await engine.question(q.q, scope, () => current()?.account === account);
+  // The provider may have taken seconds. Rebind the token, resolve the folder and
+  // synchronise the visible pool again before computing either rank or any metadata.
+  for (;;) {
+    const auth = current();
+    if (!auth) throw new ApiError(401, 'unauthorized', 'Token no longer valid');
+    req.auth = auth;
+    ctx = new Ctx(req, s);
+    scope = await scopeOf(ctx, q.folder);
+    await s.search.sync();
+    if (current() !== auth) continue;
+    if (!s.embeddings) throw invalidRequest('Hybrid search requires configured embeddings');
+    const entries = [...s.search.entries(scope)];
+    const visible = new Set(entries);
+    const verified = { ...scope, key: {}, visible: (e: Entry) => visible.has(e) && s.search.body(e) !== undefined };
+    const words = s.search.rank(q.q, verified);
+    const { hits, mode, partial, hint } = s.embeddings.rank(entries, words, engine === s.embeddings ? vector : null);
+    const body = results(ctx, scope, hits, q, 'hybrid', { q: q.q, folder: q.folder, mode, partial }, entries.length);
+    return { query: q.q, mode, partial, ...body, ...(hint ? { hint } : {}) };
+  }
+}
+
 export function searchRoutes(app: FastifyInstance, s: Services) {
-  app.get('/v1/search', { schema: doc({ summary: 'Full-text search (BM25, English and Russian) over readable notes', tag: 'Search', query: SearchQuery }) }, async (req) => {
+  app.get('/v1/search', { schema: doc({
+    summary: 'Search readable notes by keyword or meaning', tag: 'Search', query: SearchQuery,
+    description: 'Hybrid requires embeddings. Plain queries combine BM25 and passage similarity. Hits have match (keyword, meaning, both) and optional weak. The response includes mode, partial and an optional hint. Operators and explicit match retain keyword behaviour.',
+  }) }, async (req) => {
     const ctx = new Ctx(req, s);
     const q = parse(SearchQuery, req.query, 'query');
+    if (q.mode === 'hybrid' && !s.embeddings) throw invalidRequest('Hybrid search requires configured embeddings');
     const scope = await scopeOf(ctx, q.folder);
     let hits: Hit[];
     try {
+      if (q.mode === 'hybrid' && q.match === undefined && plainQuestion(q.q)) return await hybrid(ctx, scope, q);
       hits = await s.search.search(q.q, scope, { any: q.match === 'any' });
     } catch (e) {
       if (e instanceof QueryError) throw invalidRequest(e.message);
       throw e;
     }
-    const { cursor: _c, fields: _f, limit: _l, ...rest } = q;
-    const body = await results(ctx, scope, hits, q, 'search', rest);
+    const params = { q: q.q, match: q.match ?? 'all', folder: q.folder };
+    const body = results(ctx, scope, hits, q, 'search', params, await s.search.count(scope));
     return { query: q.q, ...body, ...(hits.length === 0 ? { hint: await noMatchHint(ctx, scope, body.scope.notes) } : {}) };
   });
 
@@ -114,6 +153,6 @@ export function searchRoutes(app: FastifyInstance, s: Services) {
     const related = await s.search.related(source.path, scope, { terms: q.terms });
     if (!related) throw notFound();
     const { cursor: _c, fields: _f, limit: _l, ...rest } = q;
-    return { path: ctx.toApi(source.path), terms: related.terms, ...(await results(ctx, scope, related.hits, q, 'related', rest)) };
+    return { path: ctx.toApi(source.path), terms: related.terms, ...results(ctx, scope, related.hits, q, 'related', rest, await s.search.count(scope)) };
   });
 }

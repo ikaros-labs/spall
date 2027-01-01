@@ -1835,10 +1835,11 @@
     },
     "/v1/search": {
       "get": {
-        "summary": "Full-text search (BM25, English and Russian) over readable notes",
+        "summary": "Search readable notes by keyword or meaning",
         "tags": [
           "Search"
         ],
+        "description": "Hybrid requires embeddings. Plain queries combine BM25 and passage similarity. Hits have match (keyword, meaning, both) and optional weak. The response includes mode, partial and an optional hint. Operators and explicit match retain keyword behaviour.",
         "parameters": [
           {
             "schema": {
@@ -1852,7 +1853,19 @@
           },
           {
             "schema": {
-              "default": "all",
+              "default": "keyword",
+              "type": "string",
+              "enum": [
+                "keyword",
+                "hybrid"
+              ]
+            },
+            "in": "query",
+            "name": "mode",
+            "required": false
+          },
+          {
+            "schema": {
               "type": "string",
               "enum": [
                 "all",
@@ -1861,7 +1874,8 @@
             },
             "in": "query",
             "name": "match",
-            "required": false
+            "required": false,
+            "description": "Require all words (default) or any. Explicit match always uses word search."
           },
           {
             "schema": {

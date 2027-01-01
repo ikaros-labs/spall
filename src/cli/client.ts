@@ -11,7 +11,7 @@ export const CLIENT_COMMANDS = ['whoami', 'search', 'ls', 'tree', 'tags', 'read'
 
 export const CLIENT_USAGE = `Client commands (need SPALL_TOKEN in the environment, and SPALL_URL or --url):
   whoami                                Your account, root and grants
-  search <query> [--folder F] [--any] [--limit N] [--cursor C]
+  search <query> [--folder F] [--any | --hybrid] [--limit N] [--cursor C]
   search --related <path>               Notes similar to a note
   ls [folder] [--all] [--sort -modified] [--frontmatter] [--limit N] [--cursor C]
       --where "Status=Done" (also !=, >=, >, <=, < with numbers or dates)
@@ -60,7 +60,7 @@ const COMMON = {
 
 const OPTIONS: Record<string, ParseArgsConfig['options']> = {
   whoami: {},
-  search: { folder: { type: 'string' }, any: { type: 'boolean' }, limit: { type: 'string' }, cursor: { type: 'string' }, related: { type: 'string' } },
+  search: { folder: { type: 'string' }, any: { type: 'boolean' }, hybrid: { type: 'boolean' }, limit: { type: 'string' }, cursor: { type: 'string' }, related: { type: 'string' } },
   ls: {
     all: { type: 'boolean' },
     sort: { type: 'string' },
@@ -207,8 +207,8 @@ interface Ctx {
 }
 type Command = (ctx: Ctx, v: Values, pos: string[]) => Promise<number | null>;
 
-const tool = async (ctx: Ctx, name: ToolName, args: Record<string, unknown>) =>
-  (await runTool(name, ctx.caller, args, { fence: false })).data;
+const tool = async (ctx: Ctx, name: ToolName, args: Record<string, unknown>, hybrid = false) =>
+  (await runTool(name, ctx.caller, args, { fence: false, hybrid })).data;
 
 const arg = (pos: string[], i: number, name: string) => {
   const a = pos[i];
@@ -301,12 +301,13 @@ const COMMANDS: Record<string, Command> = {
   },
 
   async search(ctx, v, pos) {
+    if (v.hybrid && (v.any || v.related !== undefined)) throw new UsageError('--hybrid cannot be used with --any or --related');
     const args = { folder: v.folder, limit: int(v.limit as string, 'limit'), cursor: v.cursor };
     const d =
       v.related !== undefined
         ? await tool(ctx, 'spall_search', { related_to: v.related, ...args })
-        : await tool(ctx, 'spall_search', { query: pos.join(' ') || arg(pos, 0, 'query'), match: v.any ? 'any' : 'all', ...args });
-    const hits = d.results as { path: string; score: number; snippet: string; heading?: string | null }[];
+        : await tool(ctx, 'spall_search', { query: pos.join(' ') || arg(pos, 0, 'query'), match: v.hybrid ? undefined : v.any ? 'any' : 'all', ...args }, !!v.hybrid);
+    const hits = d.results as { path: string; score: number; snippet: string; heading?: string | null; match?: string; weak?: boolean }[];
     const total = d.total as number;
     if (total === 0) {
       const sc = d.scope as { folder: string; notes: number };
@@ -316,8 +317,8 @@ const COMMANDS: Record<string, Command> = {
       return 0;
     }
     const show = (h: (typeof hits)[number]) =>
-      `${quotePath(h.path)}  score ${h.score}\n    ${h.heading ? `§ ${h.heading}: ` : ''}${h.snippet.replace(/\s+/g, ' ')}`;
-    print(ctx, d, () => lines(hits.map(show)) + footer(hits.length, plural(total, 'match', 'matches'), d, v.cursor !== undefined));
+      `${quotePath(h.path)}  score ${h.score}${h.match ? '  ' + h.match : ''}${h.weak ? ' (weak)' : ''}\n    ${h.heading ? `§ ${h.heading}: ` : ''}${h.snippet.replace(/\s+/g, ' ')}`;
+    print(ctx, d, () => lines(hits.map(show)) + footer(hits.length, plural(total, 'match', 'matches'), d, v.cursor !== undefined) + (d.hint ? d.hint + '\n' : ''));
     return 0;
   },
 
@@ -466,10 +467,11 @@ const COMMANDS: Record<string, Command> = {
 
   async mcp(ctx, v) {
     const me = await tool(ctx, 'spall_whoami', {});
-    const mcp = me.mcp as { enabled: boolean; tools: string[]; fenced: boolean };
+    const mcp = me.mcp as { enabled: boolean; tools: string[]; fenced: boolean; hybrid?: boolean };
     if (!mcp.enabled) throw new ToolError('forbidden', 'MCP is disabled on this server (mcp.enabled: false)');
     // mcp.tools already applies the account's own narrowing; the flags narrow further.
     const tools = visibleTools(me.access as { permissions: string[] }[], { tools: mcp.tools }, {
+      hybrid: mcp.hybrid,
       read_only: v['read-only'] === true,
       tools: typeof v.tools === 'string' ? v.tools.split(',').map((t) => t.trim()) : null,
     });

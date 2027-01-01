@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
+import Fastify, { LogController, type FastifyInstance, type FastifyServerOptions } from 'fastify';
 import type { Account } from '../config.js';
 import { ApiError } from '../errors.js';
 import { INJECT_HEADER, isInjected, VIA_HEADER } from '../mcp/caller.js';
@@ -47,6 +47,8 @@ class RateLimiter {
 export function buildServer(s: Services, opts: { logger?: FastifyServerOptions['logger'] } = {}): FastifyInstance {
   const app = Fastify({
     logger: opts.logger ?? false,
+    // Fastify's default request log includes the complete URL (including search q).
+    logController: new LogController({ disableRequestLogging: (req) => !!s.embeddings || req.url.startsWith('/v1/search') }),
     bodyLimit: s.config().server.maxBody,
     routerOptions: { maxParamLength: 10_000 },
     genReqId: () => randomUUID(),
@@ -105,7 +107,8 @@ export function buildServer(s: Services, opts: { logger?: FastifyServerOptions['
     if (e.statusCode && e.statusCode >= 400 && e.statusCode < 500) {
       return sendError(reply, new ApiError(e.statusCode, 'invalid_request', e.message), req.id);
     }
-    req.log.error(err);
+    if (req.url.split('?')[0] === '/v1/search') req.log.error('Search failed');
+    else req.log.error(err);
     return sendError(reply, new ApiError(500, 'internal', 'Internal error'), req.id);
   });
 
@@ -146,7 +149,8 @@ function routes(app: FastifyInstance, s: Services) {
       token: { name: ctx.token.name, expires: ctx.token.expires ?? null },
       // The MCP tools this account sees on /mcp (none when MCP is off on the server), and whether
       // note text is fenced, so `spall mcp` (stdio) behaves the same.
-      mcp: { enabled, tools: enabled ? visibleTools(a.grants, a.mcp).map((t) => t.name) : [], fenced: a.mcp.fence_untrusted },
+      mcp: { enabled, tools: enabled ? visibleTools(a.grants, a.mcp).map((t) => t.name) : [], fenced: a.mcp.fence_untrusted,
+        ...(s.embeddings && enabled ? { hybrid: true } : {}) },
     };
   });
 
