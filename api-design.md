@@ -71,6 +71,7 @@ Returns what the caller can actually do: the account name, its root, its effecti
 
 - `access` lists only grants with at least one permission. A hidden folder (a grant with no permissions) is left out, so it looks the same as a folder that doesn't exist (see 404-not-403 above).
 - `mcp.tools` is the tool list `/mcp` gives this account: its grants narrowed by the account's `mcp` config. With MCP off on the server, `enabled` is `false` and `tools` is `[]`. `mcp.fenced` says whether MCP results fence note text for this account (its effective `fence_untrusted`). The raw `mcp` config (`read_only`, `tools: null`) is not reported.
+- `mcp.hybrid: true` appears when MCP and embeddings are both enabled. The stdio client uses this at connection time to select the same search behaviour as HTTP MCP.
 
 ### Notes
 
@@ -347,7 +348,7 @@ accounts:
 ```
 
 - **Strict validation.** A zod schema rejects unknown keys and wrong types at startup. The same schema is exported as JSON Schema, so your editor can autocomplete the config.
-- **Hot reload.** The config reloads when the file changes or on SIGHUP. If the new version is invalid, the server keeps the old one and logs the error. `server` and `vault.path`/`trash`/`follow_symlinks` only change at a restart; a reload keeps the running values and applies the rest, so a revoked token stops working at once.
+- **Hot reload.** A file change or SIGHUP applies accounts and tokens immediately. The running listener, vault path, trash and symlink settings stay in effect until restart. A bad `embeddings` section disables embedding on an otherwise valid reload. If YAML parsing or base validation fails the old config stays active.
 - **Tokens.**
   - Tokens look like `spl_` + 43 base64url characters (256 random bits). The prefix lets secret scanners spot a leaked token.
   - The config stores only a SHA-256 hash of each token. Because the tokens are high-entropy, a slow hash like bcrypt isn't needed.
@@ -553,12 +554,13 @@ Runs an unsaved view, with the same engine and the same response as a base query
 Status: implemented.
 
 ### `GET /v1/search?q=`
-Lexical full-text search, ranked with BM25.
+Default word search uses BM25. Optional hybrid search also ranks notes by their closest passage.
 
 | Parameter | Meaning |
 |---|---|
 | `q` | Required, up to 500 characters. Syntax below |
-| `match` | `all` (default: every word must match) or `any` |
+| `mode` | `keyword` (default) or `hybrid`. Asking for hybrid without configured embeddings gives 400 `invalid_request` |
+| `match` | `all` (every word, the default) or `any`. Supplying either explicitly forces word search |
 | `folder` | Only notes under this folder, relative to the account root. Default: the root |
 | `limit`, `cursor`, `fields` | As everywhere else; `limit` defaults to 20, with a maximum of 100 |
 
@@ -590,7 +592,31 @@ Positive clauses are ANDed (`match=all`) or ORed (`match=any`). Exclusions apply
 - **Prefix expansion is scoped too:** expansions are picked among the terms of readable notes, so hidden notes can't crowd out visible terms or reveal which prefixes they contain.
 - **Statistics cache.** Those per-account statistics are cached per (account, `folder`, index version): the set of visible notes, their average length, and document frequencies filled in per term as queries need them. Any change to the vault bumps the version and invalidates the cache. A config reload creates new account objects, so changed grants take effect at once. On the 1.8k-note snapshot, a query that misses the cache takes ~115 ms and one that hits takes ~20–30 ms (on a busy machine).
 - **Snippet.** The first non-heading line that contains a matched term, cut to 160 characters around the match. Snippets are built only for the returned page.
-- **Not yet supported:** fuzzy matching, field filters (`tag:`), and `mode=semantic|hybrid`.
+
+#### Hybrid requests
+
+Use `mode=hybrid` and omit `match` for a plain question. The normal syntax limits apply before any provider call. Explicit `match`, double quotes, stars, exclusions, hyphenated phrases, `tag:` and `path:` forms and queries with no indexable terms follow the existing word-search route and response shape. Field filters remain unsupported.
+
+```json
+{
+  "query": "how can I clean the soldering iron?",
+  "mode": "hybrid", "partial": false,
+  "scope": {"folder": "Electronics", "notes": 1}, "total": 1,
+  "results": [{
+    "path": "Electronics/Пайка.md", "name": "Пайка", "score": 90.909,
+    "matched": [], "match": "meaning", "snippet": "Очистка жала паяльника",
+    "heading": "Уход", "tags": [], "modified": "2026-10-09T12:00:00.000Z"
+  }],
+  "next_cursor": null, "has_more": false
+}
+```
+
+1. Authenticate, check the folder, then ask the configured provider for a single question vector if there are usable passages. Recheck the token, account, folder, and current readable notes after the wait. Revoked credentials give 401. An inaccessible folder gives 404.
+2. Score strict BM25 and passage cosine independently in that scope. Take each note's maximum cosine, breaking passage ties by earliest passage. Keep the 20 highest scoring notes by cosine, then path. Union these with all BM25 hits. Add `1000 / (10 + rank)` from each contributing list, starting at rank 1. Break ties by BM25 rank then path. Round scores to three decimals for display.
+3. Each hit's `match` is `keyword`, `meaning` or `both`. `matched` holds the BM25 stems, empty for meaning alone. Use the best passage for a meaning or combined snippet. When the best cosine is below the model's configured threshold, include `weak: true`. The rank score itself is independent of this warning. If all matches are weak and there are no keyword hits, `hint` warns that the note may be absent.
+4. `partial` describes incomplete coverage of eligible notes in this scope. Explicitly excluded passages stay word-only by design. When no semantic ranking is available, `mode` is `keyword` and scores remain BM25 scores. Failures add a short hint. Counts, labels and hints precede pagination. Cursors include the account, request kind, query, folder, effective mode and partial flag. Restart paging on a cursor mismatch. `fields` projects individual hits.
+
+The CLI opts in with `spall search --hybrid` and rejects combinations with `--any` or `--related`. With embeddings enabled, MCP's existing `spall_search` opts in for plain queries unless the caller supplies `match`. The normal MCP fences still cover snippets and headings. Related-note search is unchanged.
 
 ### `GET /v1/related?path=`
 More like this: the notes most similar to one note, for agents recalling "what else have I written about this?"
@@ -757,7 +783,7 @@ The npm package is `@ikaros-labs/spall` (npm blocks the unscoped `spall` as too 
 
 ## Later
 - **Bases:** `GET /v1/bases` listing, `summaries`, and creating notes through a view (see *Bases*).
-- **Search:** `mode=semantic|hybrid`, fuzzy matching, field filters.
+- Search enhancements include fuzzy matching and field filters.
 - **Stats:** `created` from a frontmatter property (e.g. `created:`), for vaults whose birth times were lost in a copy.
 - **Changes feed:** `GET /v1/changes?since=&wait=` (long-poll), built on the same filesystem watcher.
 - **Rewriting links when a note moves.**

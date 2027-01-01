@@ -16,6 +16,7 @@ Paths are relative to your root; `.md` is optional. Output prints paths in doubl
 ```sh
 spall whoami                                   # what you may read/create/update/delete, one line per folder; folders not listed don't exist for you
 spall search "query words" [--folder F] [--any] [--limit N]
+spall search --hybrid "where did I put the spare parts?"  # when embeddings are configured
 spall search --related "Notes/Some note"       # notes similar to one note
 spall ls [folder] [--all] [--sort -modified] [--frontmatter]
 spall ls "1. Projects" --where Status=Done --missing Completed   # filter notes by frontmatter (also !=, >=, <); --missing also matches empty values (Completed:, "", [])
@@ -36,6 +37,8 @@ spall read "Tasks.base"                        # the raw YAML; edit it with --re
 ```
 
 `spall <command> --help` shows the options of one command.
+
+For paraphrases or a question in another language, use `--hybrid` if sending the question to the server's embedding provider is appropriate. Keep sensitive queries word-only. If the server says embeddings are unconfigured, retry with keywords or translated terms. A partial response may lack meaning matches. Even the top suggestion can be weak. Read the note and verify the answer. Quoted phrases, exclusions and prefixes use word search. Use `--any` and `--related` separately from `--hybrid`.
 
 ## Editing safely
 
