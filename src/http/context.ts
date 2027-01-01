@@ -1,13 +1,14 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { z } from 'zod';
 import type { Perm } from '../access.js';
-import type { Account, Config, TokenInfo } from '../config.js';
+import { readable, type Account, type Config, type TokenInfo } from '../config.js';
 import { ApiError, forbidden, invalidRequest, notFound } from '../errors.js';
 import { isPrefix, join, parseUrlPath, split, type Segs } from '../paths.js';
 import type { AuditLog, Vault } from '../vault.js';
 import type { EngineCache, PropertyTypes } from '../bases/engine.js';
 import type { SearchIndex } from '../search/index.js';
 import type { Entry, VaultIndex } from '../vault-index.js';
+import type { Embeddings } from '../search/embeddings.js';
 
 export interface Services {
   config: () => Config;
@@ -17,6 +18,7 @@ export interface Services {
   propertyTypes: PropertyTypes;
   engineCache: EngineCache;
   search: SearchIndex;
+  embeddings?: Embeddings;
 }
 
 declare module 'fastify' {
@@ -69,7 +71,7 @@ export class Ctx {
   }
 
   /** Whether the account can read an index entry (checked on the symlink target too). */
-  visible = (e: Entry): boolean => this.can(e.segs, 'read') && (!e.real || this.can(e.real, 'read'));
+  visible = (e: Entry): boolean => readable(this.account, e);
 
   /** Folder the account can't read but must see to reach something it can. */
   traversable = (e: Entry): boolean =>

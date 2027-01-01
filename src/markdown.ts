@@ -54,7 +54,8 @@ export function joinFrontmatter(frontmatterRaw: string | null, body: string, fen
  * (so `1` and `"1"` differ, and NaN equals nothing). The error is the library's, at the second key.
  */
 export function parseYaml(text: string): Document.Parsed {
-  const doc = parseDocument(text, { uniqueKeys: false });
+  // Conversion warnings (e.g. complex keys) can quote the note on stderr.
+  const doc = parseDocument(text, { uniqueKeys: false, logLevel: 'silent' });
   if (doc.errors.length > 0) return doc;
   visit(doc, {
     Map(_, map) {

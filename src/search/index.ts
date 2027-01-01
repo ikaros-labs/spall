@@ -1,6 +1,6 @@
 import { splitFrontmatter } from '../markdown.js';
 import type { Entry, VaultIndex } from '../vault-index.js';
-import { entryName } from '../vault-index.js';
+import { entryName, revOf } from '../vault-index.js';
 import { containsPhrase, parseQuery, type Clause } from './query.js';
 import { languageOf, tokenize, words, type Language } from './tokenize.js';
 
@@ -12,6 +12,7 @@ const B = 0.75;
 interface Doc {
   path: string;
   rev: string;
+  verified: boolean;
   /** Weighted term frequencies. */
   tf: Map<string, number>;
   /** Weighted length (sum of `tf`). */
@@ -62,6 +63,8 @@ const MLT_NOISE = new Set(['www', 'http', 'https', 'com', 'org', 'net', 'html', 
 const goodMltTerm = (t: string) => t.length >= 3 && !/\d/.test(t) && !MLT_NOISE.has(t);
 
 export interface Hit {
+  match?: 'keyword' | 'meaning' | 'both';
+  weak?: boolean;
   entry: Entry;
   score: number;
   /** Query terms (stemmed) the note matched. */
@@ -130,21 +133,28 @@ export class SearchIndex {
       const live = new Set<string>();
       for (const e of this.index.notes()) {
         live.add(e.path);
-        if (this.docs.get(e.path)?.rev === e.rev) continue;
-        let text: string;
+        const doc = this.docs.get(e.path);
+        if (doc?.verified && doc.rev === e.rev) continue;
+        let bytes: Buffer;
         try {
-          text = (await this.read(e)).toString('utf8');
+          bytes = await this.read(e);
         } catch {
           continue; // Gone since it was indexed; the next sync drops it.
         }
-        this.add(e, text);
+        this.add(e, bytes.toString('utf8'), revOf(bytes) === e.rev);
       }
       for (const p of [...this.docs.keys()]) if (!live.has(p)) this.remove(p);
       this.syncedVersion = version;
     }
   }
 
-  private add(e: Entry, text: string): void {
+  /** A watcher may have read newer bytes, or a failed read may have left an old document. */
+  body(e: Entry): string | undefined {
+    const doc = this.docs.get(e.path);
+    return doc?.verified && doc.rev === e.rev ? doc.body : undefined;
+  }
+
+  private add(e: Entry, text: string, verified: boolean): void {
     this.remove(e.path);
     const body = splitFrontmatter(text).body;
     const tf = new Map<string, number>();
@@ -173,7 +183,7 @@ export class SearchIndex {
     }
     const frontmatter = e.meta?.frontmatter ?? null;
     const lang = languageOf(`${entryName(e)} ${body}`);
-    this.docs.set(e.path, { path: e.path, rev: e.rev ?? '', tf, len, seq, body, frontmatter, content, contentLen, lang });
+    this.docs.set(e.path, { path: e.path, rev: e.rev ?? '', verified, tf, len, seq, body, frontmatter, content, contentLen, lang });
     this.vocab = null;
     for (const t of tf.keys()) {
       let set = this.postings.get(t);
@@ -320,6 +330,17 @@ export class SearchIndex {
    */
   async search(query: string, scope: Scope, opts: { any?: boolean } = {}): Promise<Hit[]> {
     await this.sync();
+    return this.rank(query, scope, opts);
+  }
+
+  /** Includes new entries whose bytes could not yet be verified for search. */
+  *entries(scope: Scope) {
+    const prefix = scope.folder ? scope.folder + '/' : '';
+    for (const e of this.index.notes()) if (e.path.startsWith(prefix) && scope.visible(e)) yield e;
+  }
+
+  /** After sync, take both rankings and the count from one synchronous snapshot. */
+  rank(query: string, scope: Scope, opts: { any?: boolean } = {}): Hit[] {
     const clauses = parseQuery(query);
     const positive = clauses.filter((c) => !c.negate);
     const negative = clauses.filter((c) => c.negate);

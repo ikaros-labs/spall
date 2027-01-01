@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, statSync, watch, type FSWatcher } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync, watch, type FSWatcher } from 'node:fs';
 import path from 'node:path';
 import { parseDocument } from 'yaml';
 import { z } from 'zod';
@@ -7,6 +7,7 @@ import { ConfigError } from './errors.js';
 import { TOOL_NAMES } from './mcp/names.js';
 import { hasDotSegment, join } from './paths.js';
 import { expiryTime } from './tokens.js';
+import type { Entry } from './vault-index.js';
 
 const RATE_RE = /^(\d+)\/(sec|min|hour)$/;
 const SIZE_RE = /^(\d+)(b|kb|mb)?$/i;
@@ -58,8 +59,26 @@ const AccountSchema = z.strictObject({
   tokens: z.array(TokenSchema).default([]),
 });
 
+const EmbeddingSchema = z.strictObject({
+  url: z.string().url().refine((value) => {
+    if (!URL.canParse(value)) return false;
+    const u = new URL(value);
+    return ['http:', 'https:'].includes(u.protocol) && !u.username && !u.password && !u.search && !u.hash;
+  }, 'expected an HTTP(S) base URL without credentials, query or fragment'),
+  model: z.string().trim().min(1),
+  cache: z.string().min(1),
+  dimensions: z.number().int().min(1).max(65536).optional(),
+  exclude: z.array(z.string()).default([]),
+  api_key_env: z.string().regex(/^[A-Za-z_][A-Za-z_0-9]*$/).optional(),
+  query_prefix: z.string().max(4096).optional(),
+  weak_below: z.number().min(-1).max(1).optional(),
+});
+
+export type EmbeddingConfig = Omit<z.output<typeof EmbeddingSchema>, 'exclude'> & { exclude: string[][] };
+
 export const ConfigSchema = z.strictObject({
   version: z.literal(1),
+  embeddings: EmbeddingSchema.optional(),
   server: z
     .strictObject({
       host: z.string().default('127.0.0.1'),
@@ -125,6 +144,8 @@ export interface AccountMcp {
   fence_untrusted: boolean;
 }
 
+export const readable = (a: Account, e: Entry) => a.access.can(e.segs, 'read') && (!e.real || a.access.can(e.real, 'read'));
+
 export interface McpConfig {
   enabled: boolean;
   allowedOrigins: string[];
@@ -132,6 +153,7 @@ export interface McpConfig {
 }
 
 export interface Config {
+  embeddings?: EmbeddingConfig;
   configPath: string;
   /** The schema-checked YAML this config was compiled from. */
   raw: RawConfig;
@@ -168,7 +190,7 @@ function parseSize(v: string | number): number {
 
 const isInside = (child: string, parent: string) => {
   const rel = path.relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
 };
 
 /** Resolves symlinks in the longest existing prefix of `p`. */
@@ -190,7 +212,8 @@ export function isTimeZone(tz: string): boolean {
 
 /** Parses YAML text into plain data, not yet schema-checked. Throws ConfigError. */
 function parseYaml(text: string): unknown {
-  const doc = parseDocument(text, { prettyErrors: true });
+  // Pretty errors include source lines, which may contain secrets.
+  const doc = parseDocument(text, { prettyErrors: false, logLevel: 'silent' });
   if (doc.errors.length > 0) throw new ConfigError(doc.errors.map((e) => e.message));
   return doc.toJS() ?? {};
 }
@@ -199,7 +222,7 @@ function checkSchema(data: unknown): RawConfig {
   const result = ConfigSchema.safeParse(data);
   if (!result.success) {
     throw new ConfigError(
-      result.error.issues.map((i) => `${i.path.length ? i.path.join('.') : '(root)'}: ${i.message}`),
+      result.error.issues.map((i) => i.path[0] === 'embeddings' ? `${i.path.join('.')}: invalid setting` : `${i.path.length ? i.path.join('.') : '(root)'}: ${i.message}`),
     );
   }
   return result.data;
@@ -258,6 +281,7 @@ export function compileConfig(raw: RawConfig, configPath: string, runningVault?:
     if (segs) stats.properties.push({ name, segs, property: c.property });
   }
 
+  const embeddings = raw.embeddings && compileEmbeddings(raw.embeddings, configAbs, vaultPath);
   const accounts = new Map<string, Account>();
   const tokensByHash = new Map<string, { account: Account; token: TokenInfo }>();
 
@@ -296,6 +320,7 @@ export function compileConfig(raw: RawConfig, configPath: string, runningVault?:
   if (problems.length > 0) throw new ConfigError(problems);
   return {
     configPath: configAbs,
+    embeddings,
     raw,
     server: { host: raw.server.host, port: raw.server.port, maxBody: parseSize(raw.server.max_body) },
     vaultPath,
@@ -307,6 +332,28 @@ export function compileConfig(raw: RawConfig, configPath: string, runningVault?:
     mcp: { enabled: raw.mcp.enabled, allowedOrigins: raw.mcp.allowed_origins, fenceUntrusted: raw.mcp.fence_untrusted },
     accounts,
     tokensByHash,
+  };
+}
+
+function compileEmbeddings(raw: z.output<typeof EmbeddingSchema>, config: string, vault: string): EmbeddingConfig {
+  const problems: string[] = [];
+  const exclude = parseExclude(raw.exclude, 'embeddings.exclude', problems);
+  if (problems.length) throw new ConfigError(['embeddings.exclude: invalid path']);
+  const dir = path.resolve(path.dirname(config), raw.cache);
+  let cache: string;
+  try {
+    cache = realpathLoose(dir);
+    if (isInside(cache, vault) || isInside(vault, cache) || isInside(config, cache) ||
+        (existsSync(dir) && !lstatSync(dir).isDirectory())) throw new Error();
+  } catch {
+    throw new ConfigError(['embeddings.cache: use a dedicated directory outside the vault']);
+  }
+  const qwen = /^qwen3-embedding(:|$)/i.test(raw.model);
+  return {
+    ...raw, cache, exclude,
+    url: raw.url.replace(/\/+$/, '').replace(/\/embeddings$/, '') + '/embeddings',
+    query_prefix: raw.query_prefix ?? (qwen ? 'Instruct: Given a question, retrieve relevant passages from personal notes in English or Russian\nQuery: ' : ''),
+    weak_below: raw.weak_below ?? (qwen ? 0.45 : undefined),
   };
 }
 
@@ -335,6 +382,7 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
  * values; everything else (accounts, tokens, grants, …) is applied right away.
  */
 export class ConfigManager {
+  onReload?: () => void;
   private watchers: FSWatcher[] = [];
   private timer: NodeJS.Timeout | null = null;
 
@@ -371,13 +419,23 @@ export class ConfigManager {
       const overlaid = isObject(data)
         ? { ...data, server, vault: { ...(isObject(data.vault) ? data.vault : {}), path: vaultPath, trash, follow_symlinks } }
         : data;
-      next = compileConfig(checkSchema(overlaid), this.sourcePath, this.config.vaultPath);
+      try {
+        next = compileConfig(checkSchema(overlaid), this.sourcePath, this.config.vaultPath);
+      } catch (e) {
+        // A bad provider configuration must never prevent revoking a grant or token.
+        if (!isObject(overlaid) || !('embeddings' in overlaid)) throw e;
+        const { embeddings: _, ...base } = overlaid;
+        next = compileConfig(checkSchema(base), this.sourcePath, this.config.vaultPath);
+        pending = null;
+        this.log.error('Invalid embeddings configuration. Embeddings disabled, applying other settings');
+      }
     } catch (e) {
       this.log.error(`Config reload failed, keeping the previous config. ${(e as Error).message}`);
       return false;
     }
     const moved = next.configPath !== this.config.configPath;
     this.config = next;
+    this.onReload?.();
     if (pending) this.log.error(`Config reload: ${pending}; restart-only settings (server, vault path, trash, symlinks) keep their running values until a restart; applied everything else`);
     this.log.info(`Config reloaded (${next.accounts.size} accounts)`);
     // The new config is live whatever happens to the watch: a revocation must not depend on it.
